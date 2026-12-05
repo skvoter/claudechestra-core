@@ -52,7 +52,7 @@ Do **not** create `interfaces.py`, `models.py`, `planner/`, `runner/`, `vault/`,
 
 **`LICENSE`**: standard MIT text, `Copyright (c) 2026 <holder>`. Use the git author name (`git config user.name`); if unset, ask the owner. Do not guess a name.
 
-**`.gitignore`**: `.venv/`, `__pycache__/`, `*.pyc`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `.coverage`, `htmlcov/`, `dist/`, `build/`, `*.egg-info/`, `.DS_Store`, and **`.development/`**.
+**`.gitignore`**: `.venv/`, `__pycache__/`, `*.pyc`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `.coverage`, `htmlcov/`, `dist/`, `build/`, `*.egg-info/`, `.DS_Store`. (`.development/` is committed, not ignored.)
 
 **`pyproject.toml`**
 - `name = "claudechestra-core"`, import package `claudechestra`, `version = "0.1.0.dev0"`, `requires-python = ">=3.12"`, short description, readme.
@@ -99,7 +99,6 @@ Write them, run `make test` and see them fail (package missing), then implement.
 - `uv run claudechestra --version` prints the version.
 - `make help` (and bare `make`) lists all targets.
 - `make clean` leaves `.venv/` and `.development/` intact.
-- `.development/` is git-ignored; `git status` after the work shows no file from it.
 - `uv.lock` is committed.
 - CI workflow is present, runs `make check` on pushes and PRs to `develop` and `main`, and is green on the PR.
 - PR opened against `develop`.
