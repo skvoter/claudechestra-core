@@ -1,0 +1,210 @@
+"""Core interfaces as Protocols, plus the context types runners and skills receive."""
+
+import logging
+from collections.abc import Sequence
+from pathlib import Path
+from typing import BinaryIO, Protocol
+
+from pydantic import BaseModel, ConfigDict
+
+from claudechestra.models import (
+    CommandResult,
+    Event,
+    NoteRef,
+    Plan,
+    Risk,
+    RunResult,
+    SkillResult,
+    StepPreview,
+    Task,
+    TaskStatus,
+)
+
+
+class RunContext(BaseModel):
+    """What a runner needs to execute one approved plan."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: str
+    task_id: str
+    output_dir: Path
+
+
+class TaskSource(Protocol):
+    """Finds tasks whose status needs action."""
+
+    def poll(self) -> list[Task]:
+        """Return the tasks the orchestrator should handle now."""
+        ...
+
+
+class TaskStore(Protocol):
+    """Reads and writes task notes."""
+
+    def get(self, task_id: str) -> Task:
+        """Read a task note."""
+        ...
+
+    def update(
+        self,
+        task_id: str,
+        *,
+        status: TaskStatus | None = None,
+        run_id: str | None = None,
+        plan_sha: str | None = None,
+    ) -> None:
+        """Set the given frontmatter fields; ``None`` leaves a field unchanged."""
+        ...
+
+    def append_section(self, task_id: str, section: str, text: str) -> None:
+        """Write text under a section of the note (``Plan`` or ``Result``)."""
+        ...
+
+
+class KnowledgeBase(Protocol):
+    """Searches, reads and writes knowledge-base notes."""
+
+    def search(self, query: str, scope: str | None = None) -> list[NoteRef]:
+        """Find notes matching a query, optionally within a scope folder."""
+        ...
+
+    def read(self, path: str) -> str:
+        """Return a note's text."""
+        ...
+
+    def write(self, path: str, text: str) -> None:
+        """Write a note."""
+        ...
+
+
+class Files(Protocol):
+    """Path-jailed file access for skills: no delete, no overwrite."""
+
+    def read_bytes(self, path: str | Path) -> bytes:
+        """Read a file inside the read roots."""
+        ...
+
+    def read_text(self, path: str | Path) -> str:
+        """Read a text file inside the read roots."""
+        ...
+
+    def open_read(self, path: str | Path) -> BinaryIO:
+        """Open a file inside the read roots for binary reading."""
+        ...
+
+    def write_new(self, path: str | Path, data: bytes | str) -> Path:
+        """Create a new file; fails if it exists or is outside the allowed places."""
+        ...
+
+    def output_path(self, name: str) -> Path:
+        """Return a path for ``name`` inside the run's output dir."""
+        ...
+
+    def make_dir(self, path: str | Path) -> Path:
+        """Create a directory and record it as created by this run."""
+        ...
+
+    def move(self, src: str | Path, dst_dir: str | Path) -> Path:
+        """Move a file into a directory created by this run."""
+        ...
+
+    def exists(self, path: str | Path) -> bool:
+        """Tell whether a path inside the read roots exists."""
+        ...
+
+    def list_dir(self, path: str | Path) -> list[Path]:
+        """List a directory inside the read roots."""
+        ...
+
+
+class Commands(Protocol):
+    """Runs external tools with logging, timeout and path checks; never a shell."""
+
+    def run(
+        self,
+        tool: str,
+        args: Sequence[str | Path],
+        *,
+        reads: Sequence[str | Path] = (),
+        writes: Sequence[str | Path] = (),
+    ) -> CommandResult:
+        """Run ``tool`` with ``args``; ``reads``/``writes`` declare file arguments."""
+        ...
+
+
+class SkillContext(Protocol):
+    """Everything a skill may use; no vault path, secrets or shell."""
+
+    @property
+    def settings(self) -> BaseModel:
+        """The module's settings."""
+        ...
+
+    @property
+    def files(self) -> Files:
+        """Path-jailed file API."""
+        ...
+
+    @property
+    def kb(self) -> KnowledgeBase:
+        """The knowledge base."""
+        ...
+
+    @property
+    def log(self) -> logging.Logger:
+        """Logger for the run log."""
+        ...
+
+    @property
+    def commands(self) -> Commands:
+        """Helper for running external tools."""
+        ...
+
+
+class Skill(Protocol):
+    """One capability a module offers to the planner."""
+
+    name: str
+    """Unique, prefixed by module id, e.g. ``audio.master_track``."""
+    description: str
+    """What the planner reads."""
+    risk: Risk
+    inputs: type[BaseModel]
+    """Input schema; also the Claude tool schema."""
+
+    def preview(self, inputs: BaseModel, output_dir: Path) -> StepPreview:
+        """Return the outputs and commands a run with these inputs would produce."""
+        ...
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        """Execute the skill."""
+        ...
+
+
+class Planner(Protocol):
+    """Turns a task and the available skills into a plan."""
+
+    def plan(self, task: Task, skills: Sequence[Skill], run_id: str) -> Plan:
+        """Propose steps for ``task``; ``run_id`` is allocated by the orchestrator."""
+        ...
+
+
+class Runner(Protocol):
+    """Executes an approved plan under the safety limits."""
+
+    def run(self, plan: Plan, ctx: RunContext) -> RunResult:
+        """Run every step and report the result."""
+        ...
+
+
+class Notifier(Protocol):
+    """Sends events and approval requests to the owner."""
+
+    def notify(self, event: Event) -> None:
+        """Report an event."""
+        ...
+
+    def ask_approval(self, task: Task, plan: Plan) -> None:
+        """Tell the owner a plan is waiting for approval."""
+        ...
