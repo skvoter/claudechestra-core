@@ -15,6 +15,15 @@ owner assigned ride along: one shared vault-overlap helper for the runner and do
 Worktree `/private/tmp/claude-501/s/651349712021/scratchpad/core-017`, branch
 `017-run-command-and-launchd`, from `origin/develop` (004-016 and 019 merged).
 
+## Review outcome (approved with one change)
+
+1. **Changed:** the plist uses `KeepAlive = {SuccessfulExit: false}`: launchd restarts the
+   daemon only after a non-zero exit (crash, startup error), not after a clean exit 0.
+2. `--config PATH` on both `run` and `doctor`, no env-var form.
+3. No `ExitTimeOut` key; launchd's default (20 s) stays.
+4. Emit `MODULE_DISABLED` at startup, as planned.
+5. All [Guess]es accepted.
+
 ## What the code already gives (read before planning)
 
 - `MarkdownTaskStore(vault, clock, *, is_committed=...)` (required argument, 019).
@@ -143,7 +152,7 @@ Worktree `/private/tmp/claude-501/s/651349712021/scratchpad/core-017`, branch
 7. **launchd.** `deploy/com.claudechestra.core.plist`, a template with two placeholders,
    `__HOME__` and `__CORE__` (the core checkout):
    - `Label` `com.claudechestra.core`; `ProgramArguments`
-     `[__CORE__/.venv/bin/claudechestra, run]`; `RunAtLoad` true; `KeepAlive` true;
+     `[__CORE__/.venv/bin/claudechestra, run]`; `RunAtLoad` true; `KeepAlive` `{SuccessfulExit: false}` (review change);
      `ProcessType` `Background`; `ThrottleInterval` 60 **[Guess]** (a config error otherwise
      restarts every 10 s);
    - `EnvironmentVariables.PATH` =
@@ -227,7 +236,7 @@ git, as elsewhere.
     Keychain hint, not a traceback.
   - `doctor --config <missing path>` reports `✗ config` naming that path.
 - `tests/test_deploy.py`: the plist parses with `plistlib.loads`; `Label`, `RunAtLoad`,
-  `KeepAlive`, `ProcessType == "Background"`, `ProgramArguments[-1] == "run"`; `PATH`
+  `KeepAlive == {"SuccessfulExit": False}`, `ProcessType == "Background"`, `ProgramArguments[-1] == "run"`; `PATH`
   contains `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`
   with Homebrew before `/usr/bin`; after replacing the placeholders every path value is
   absolute and no `__` placeholder is left.
@@ -236,8 +245,9 @@ git, as elsewhere.
 
 - **[Guess]** Log file `~/Library/Logs/claudechestra/core.log`, rotating 1 MB × 5; only the
   `claudechestra` logger is configured.
-- **[Guess]** `ThrottleInterval` 60 s and plain `KeepAlive` true: a startup error (bad config,
-  missing key) restarts once a minute and logs the error each time, rather than giving up.
+- **[Guess]** `ThrottleInterval` 60 s with `KeepAlive = {SuccessfulExit: false}`: a startup
+  error (bad config, missing key, exit 1) restarts at most once a minute and logs the error each
+  time, rather than giving up; a clean exit 0 is not restarted.
 - **[Guess]** Startup warns and emits `MODULE_DISABLED` for enabled modules that cannot load;
   the daemon still runs with the rest.
 - **[Guess]** `RunDeps.planner` override exists for tests and the e2e repo; `None` in
@@ -257,9 +267,4 @@ git, as elsewhere.
 
 ## Open questions for the owner
 
-1. `--config` for both `run` and `doctor` (proposed yes), no env var. OK?
-2. `ThrottleInterval` 60 with `KeepAlive` true, or `KeepAlive = {SuccessfulExit = false}` so
-   a clean exit (exit 0) is not restarted? Proposed: plain true, simpler.
-3. Set `ExitTimeOut` in the plist so a stop waits for a running step (e.g. 60 s), or keep the
-   default 20 s and rely on interrupted-run recovery? Proposed: default.
-4. Emit `MODULE_DISABLED` at startup for unloadable enabled modules (proposed), or only log?
+All answered in review (see "Review outcome" above).

@@ -31,7 +31,7 @@ from claudechestra.interfaces import (
 from claudechestra.models import CommandRecord, Plan, RunResult, SkillResult, Step
 from claudechestra.runner.commands import CommandHelper
 from claudechestra.runner.context import ScopedKnowledgeBase, StepContext
-from claudechestra.runner.jail import JailedFiles, PathJail
+from claudechestra.runner.jail import JailedFiles, PathJail, vault_overlaps
 
 _KILL_GRACE_S = 5.0
 _COMMAND_GRACE_S = 2.0
@@ -123,7 +123,11 @@ class LocalRunner:
         timeout_s: float = 1800,
         niceness: int = 10,
     ) -> None:
-        _refuse_vault_overlap(read_roots, vault)
+        if overlapping := vault_overlaps(read_roots, vault):
+            raise ValueError(
+                f"read root {overlapping[0]} overlaps the vault {vault}; "
+                "the vault is never a read root"
+            )
         self._skills = skills
         self._read_roots = tuple(Path(r) for r in read_roots)
         self._kb = kb
@@ -349,16 +353,6 @@ def _stop(process: multiprocessing.process.BaseProcess) -> None:
     if process.is_alive():  # pragma: no cover - only if the child ignores SIGTERM
         process.kill()
         process.join()
-
-
-def _refuse_vault_overlap(read_roots: Sequence[Path], vault: Path) -> None:
-    vault_resolved = Path(vault).resolve()
-    for root in read_roots:
-        resolved = Path(root).resolve()
-        if resolved.is_relative_to(vault_resolved) or vault_resolved.is_relative_to(resolved):
-            raise ValueError(
-                f"read root {root} overlaps the vault {vault}; the vault is never a read root"
-            )
 
 
 def _label(index: int, step: Step) -> str:
