@@ -113,8 +113,9 @@ The table also goes into the PR description.
 - **Risk: TOCTOU.** Check-then-use races on symlinks are reduced by operating on the resolved path with `O_NOFOLLOW` and `O_EXCL`. A full defence (openat-relative walking) is out of scope; `safety.md` already states that the jail protects against mistakes, not a malicious module.
 - **Risk: the merge with 010**, which also creates `runner/__init__.py` and `tests/runner/__init__.py`. Both are empty files, so the merge is trivial.
 
-## Open questions for the reviewer
+## Decisions (owner, on review)
 
-1. Is the broad meaning of "beside the input" ([Guess] above) OK, or should new files be limited to folders of files actually read in this run? The narrow version complicates 011.
-2. Should the vault be a read root? `safety.md` lists "the vault" in the default allowlist, but `CoreConfig.allowed_inputs` does not include it, and `core.md` says a skill never receives the vault path (it uses `kb`). The jail takes whatever roots the caller (010's `jail_factory`) passes, so this task does not decide. Recommendation: exclude the vault, because the KB API covers it and new-file-beside-input in the vault would put files where git sync doesn't commit them. If you agree, the spec gets a one-line update.
-3. Is refusing cross-volume moves acceptable for the MVP?
+1. Broad reading approved: "beside the input" = any new file in a folder inside a read root.
+2. The vault is **not** a read root. `specs/safety.md` is updated to drop it from the default allowlist and to describe the jail rules (paths absolute and resolved, new files only, moves via link+unlink into run-created folders).
+3. Refusing cross-volume moves is fine for the MVP; noted in the PR.
+4. The case-insensitive `samefile` fallback and the other [Guess] items are accepted.
