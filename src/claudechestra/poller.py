@@ -1,0 +1,231 @@
+"""The poll cycle: pull, kill switch, handle tasks, archive, commit what the agent touched, push.
+
+One cycle is ``Poller.run_cycle()``; the endless loop with sleep lives in the daemon (task 017).
+Committing lives in ``AgentCommitter`` so the orchestrator can get its ``checkpoint`` (commit and
+push before a run) without depending on the poller. Paths to commit come from ``TouchedPaths``
+sources: the task store, run logs and sync notes under ``Agent/``, and the KB notes skills wrote
+(``LocalRunner``), which are committed only through ``VaultSync.commit(kb_paths=...)``.
+"""
+
+import logging
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Protocol
+
+from claudechestra.interfaces import Notifier
+from claudechestra.models import Event, EventKind, Task
+from claudechestra.vault.git import GitError, SyncResult, SyncSafetyError, VaultSync
+from claudechestra.vault.store import MarkdownTaskStore
+
+STOP_FILE = "Agent/STOP.md"
+"""Kill switch: while this file exists in the vault, cycles do nothing after the pull."""
+LOGS = "Agent/Logs"
+CHECKPOINT_MESSAGE = "agent: checkpoint before run"
+
+log = logging.getLogger(__name__)
+
+
+class TouchedPaths(Protocol):
+    """Something that records the vault-relative paths it changed, for committing."""
+
+    def touched_paths(self) -> list[str]:
+        """Paths changed since the last reset."""
+        ...
+
+    def reset_touched(self) -> None:
+        """Forget the paths (after they were committed)."""
+        ...
+
+
+class RecordedPaths:
+    """A plain ``TouchedPaths``: whoever writes a file calls ``add``. Run logs, sync notes."""
+
+    def __init__(self) -> None:
+        self._paths: dict[str, None] = {}
+
+    def add(self, path: str) -> None:
+        self._paths[path] = None
+
+    def touched_paths(self) -> list[str]:
+        return list(self._paths)
+
+    def reset_touched(self) -> None:
+        self._paths.clear()
+
+
+class TaskHandler(Protocol):
+    """Takes the next step for one task; ``Orchestrator`` implements it."""
+
+    def handle(self, polled: Task) -> None: ...
+
+
+class AgentCommitter:
+    """Commits everything the agent touched as author ``agent`` and pushes."""
+
+    def __init__(
+        self,
+        sync: VaultSync,
+        *,
+        agent: Sequence[TouchedPaths],
+        kb: Sequence[TouchedPaths],
+        notifier: Notifier,
+        clock: Callable[[], datetime],
+    ) -> None:
+        self._sync = sync
+        self._agent = tuple(agent)
+        self._kb = tuple(kb)
+        self._notifier = notifier
+        self._clock = clock
+
+    def commit(self, message: str) -> bool:
+        """Commit all touched paths; True if a commit was made.
+
+        Sources are reset only after a successful commit. Any failure, including a path the
+        agent may not commit, is logged and notified as ``SYNC_ERROR`` and the paths are kept,
+        so the next cycle tries again; nothing is ever silently dropped.
+        """
+        paths = _merged(self._agent)
+        kb_paths = _merged(self._kb)
+        if not paths and not kb_paths:
+            return False
+        try:
+            committed = self._sync.commit(paths, message, kb_paths=kb_paths)
+        except (GitError, SyncSafetyError, subprocess.TimeoutExpired) as e:
+            log.error("agent commit failed; paths kept for the next cycle: %s", e)
+            self._notifier.notify(
+                Event(
+                    ts=self._clock(),
+                    kind=EventKind.SYNC_ERROR,
+                    message=f"commit failed: {type(e).__name__}: {e}",
+                )
+            )
+            return False
+        for source in (*self._agent, *self._kb):
+            source.reset_touched()
+        return committed
+
+    def push(self) -> SyncResult:
+        """Push; a failure is normal (the remote moved) and is retried after the next pull."""
+        result = self._sync.push()
+        if not result.ok:
+            log.info("push failed, retried next cycle: %s", result.error)
+        return result
+
+    def checkpoint(self) -> None:
+        """Commit and push now, e.g. so ``running`` is on the remote before a run starts."""
+        self.commit(CHECKPOINT_MESSAGE)
+        self.push()
+
+
+@dataclass(frozen=True)
+class CycleReport:
+    pull: SyncResult
+    paused: bool = False
+    handled: tuple[str, ...] = ()
+    """Task ids handled without an exception."""
+    failed: tuple[tuple[str, str], ...] = ()
+    """``(task id, error)`` for each task whose handling raised."""
+    archived: tuple[str, ...] = ()
+    committed: bool = False
+    push: SyncResult | None = None
+    """``None`` when paused: nothing is pushed then."""
+
+
+class Poller:
+    """Runs one poll cycle at a time over the vault."""
+
+    def __init__(
+        self,
+        *,
+        sync: VaultSync,
+        store: MarkdownTaskStore,
+        handler: TaskHandler,
+        committer: AgentCommitter,
+        sync_notes: RecordedPaths,
+        notifier: Notifier,
+        vault: Path,
+        clock: Callable[[], datetime],
+    ) -> None:
+        self._sync = sync
+        self._store = store
+        self._handler = handler
+        self._committer = committer
+        self._sync_notes = sync_notes
+        self._notifier = notifier
+        self._vault = vault
+        self._clock = clock
+        self._paused = False
+
+    def run_cycle(self) -> CycleReport:
+        pull = self._sync.pull()
+        if not pull.ok:
+            self._pull_failed(pull)
+            return CycleReport(pull=pull, push=self._committer.push())
+
+        if (self._vault / STOP_FILE).exists():
+            log.info("%s present: paused", STOP_FILE)
+            self._set_paused(True)
+            return CycleReport(pull=pull, paused=True)
+        self._set_paused(False)
+
+        handled: list[str] = []
+        failed: list[tuple[str, str]] = []
+        changes: list[str] = []
+        for task in self._store.poll():
+            try:
+                self._handler.handle(task)
+                status = self._store.get(task.id).status
+            except Exception as e:
+                log.exception("handling %s failed", task.id)
+                failed.append((task.id, f"{type(e).__name__}: {e}"))
+                continue
+            handled.append(task.id)
+            if status != task.status:
+                changes.append(f"{status.value} {Path(task.id).stem}")
+
+        archived = self._store.archive(self._clock())
+        committed = self._committer.commit("agent: " + ("; ".join(changes) or "sync"))
+        return CycleReport(
+            pull=pull,
+            handled=tuple(handled),
+            failed=tuple(failed),
+            archived=tuple(archived),
+            committed=committed,
+            push=self._committer.push(),
+        )
+
+    def _pull_failed(self, pull: SyncResult) -> None:
+        kind = "conflict" if pull.conflict else "error"
+        detail = (pull.error or "").strip().splitlines()
+        now = self._clock()
+        rel = f"{LOGS}/sync-{now:%Y-%m-%d}.md"
+        path = self._vault / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"- {now.isoformat(timespec='seconds')} pull failed ({kind}): ")
+            f.write(f"{detail[0] if detail else 'no details'}\n")
+        self._sync_notes.add(rel)
+        log.warning("pull failed (%s): %s", kind, pull.error)
+        self._notifier.notify(
+            Event(
+                ts=now,
+                kind=EventKind.SYNC_CONFLICT if pull.conflict else EventKind.SYNC_ERROR,
+                message=f"pull failed ({kind}); retrying next cycle: {pull.error}",
+            )
+        )
+
+    def _set_paused(self, paused: bool) -> None:
+        """Notify once when the kill switch turns on or off."""
+        if paused == self._paused:
+            return
+        self._paused = paused
+        kind = EventKind.PAUSED if paused else EventKind.RESUMED
+        message = f"{STOP_FILE} present" if paused else f"{STOP_FILE} removed"
+        self._notifier.notify(Event(ts=self._clock(), kind=kind, message=message))
+
+
+def _merged(sources: Sequence[TouchedPaths]) -> list[str]:
+    return list(dict.fromkeys(p for source in sources for p in source.touched_paths()))
