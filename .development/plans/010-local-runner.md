@@ -128,6 +128,16 @@ Plus:
 - [Guess] An existing output dir fails the run (decision 11).
 - [Guess] The grace period between terminate and kill is 5 s, and the timeout message shows seconds when the timeout is under 60 s.
 
+## Review decisions (owner, approved)
+
+1. `STOP.md` does not interrupt a run in progress (MVP); noted in `safety.md`.
+2. KB writes reach the commit through `LocalRunner.touched_paths()`; `RunResult` is unchanged.
+3. The vault-overlap check stays in the runner constructor; task 016's `doctor` reports it too. No `CoreConfig` validator.
+4. `RunLog` and `SkillLookup` Protocols go in `interfaces.py`.
+5. **Addition**: pre-flight refuses a step whose stated risk differs from its skill's declared risk in either direction. The run fails before anything starts; the log names the step and both risks. Named test: `test_safety_step_risk_must_match_skill_risk`.
+
+All [Guess] items above are accepted, including `read_roots` instead of `jail_factory`.
+
 ## Open questions
 
 1. **Kill switch during a run**: is it acceptable for MVP that `STOP.md` does not interrupt a run in progress (recommended: yes, and note it in `safety.md`)?
