@@ -25,12 +25,13 @@ The owner approved the plan with these changes; they override the decisions belo
    ```python
    Status = Literal["ok", "warn", "fail"]
 
+
    @dataclass(frozen=True)
    class CheckResult:
-       name: str            # e.g. "config", "vault: remote", "module fake"
+       name: str  # e.g. "config", "vault: remote", "module fake"
        status: Status
-       detail: str          # what was found; never contains secret values
-       hint: str | None = None   # what to do about it
+       detail: str  # what was found; never contains secret values
+       hint: str | None = None  # what to do about it
    ```
 2. **Checks that need the config are skipped when the config fails.** Vault, folders and modules all need `CoreConfig`. If the config is missing or invalid, doctor reports that one ✗ and does not print lines for the skipped checks. The vault git sub-checks are also skipped when `git` is not on PATH. **[Guess]**
 3. **Dependency injection through Click's `ctx.obj`.** `doctor.py` defines
@@ -46,7 +47,9 @@ The owner approved the plan with these changes; they override the decisions belo
        core_version: str = __version__
 
        @classmethod
-       def from_environment(cls) -> "DoctorDeps": ...  # Path.home(), default_config_path, KeyringSecretStore(), discover(), os.environ
+       def from_environment(cls) -> "DoctorDeps": ...
+
+       # Path.home(), default_config_path, KeyringSecretStore(), discover(), os.environ
    ```
    The `doctor` command uses `ctx.obj` if it is a `DoctorDeps`, and `DoctorDeps.from_environment()` otherwise. Tests call `CliRunner().invoke(app, ["doctor"], obj=deps)`. This is the task's "composition function takes overrides" without inventing the daemon composition root early. Task 017's `build_daemon(config, overrides)` can reuse or replace `from_environment` later. `cli.py` stays a typer app; nothing else in it changes.
 4. **Module states map to statuses** **[Guess]**:
