@@ -171,3 +171,14 @@ def test_run_context_is_frozen(tmp_path: Path) -> None:
     assert ctx.output_dir == tmp_path
     with pytest.raises(ValidationError):
         ctx.run_id = "other"  # type: ignore[misc]
+
+
+def test_orchestrator_fakes_conform_to_protocols() -> None:
+    from claudechestra.interfaces import Notifier, Runner, TaskStore
+    from tests.fakes import FakeNotifier, FakePlanner, FakeRunner, FakeTaskStore
+
+    store: TaskStore = FakeTaskStore()
+    planner: Planner = FakePlanner()
+    runner: Runner = FakeRunner()
+    notifier: Notifier = FakeNotifier()
+    assert all(x is not None for x in (store, planner, runner, notifier))

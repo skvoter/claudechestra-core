@@ -61,6 +61,10 @@ class TaskStore(Protocol):
         """Write text under a section of the note (``Plan`` or ``Result``)."""
         ...
 
+    def read_section(self, task_id: str, section: str) -> str | None:
+        """Return the text under a section as it is in the note now, or ``None`` if absent."""
+        ...
+
 
 class KnowledgeBase(Protocol):
     """Searches, reads and writes knowledge-base notes."""
