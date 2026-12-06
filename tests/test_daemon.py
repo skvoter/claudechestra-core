@@ -2,138 +2,30 @@
 
 import logging
 import os
-import shutil
 import signal
 import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import replace
-from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
 
-from claudechestra.config import CoreConfig
 from claudechestra.daemon import (
     Daemon,
-    RunDeps,
     build_daemon,
     configure_logging,
     install_stop_handlers,
 )
-from claudechestra.models import Plan, Step, Task, TaskStatus
-from claudechestra.modules.loader import ENTRY_POINT_GROUP, Which
 from claudechestra.orchestrator import INTERRUPTED_MESSAGE
 from claudechestra.planner.claude import PlanningError
 from claudechestra.poller import CycleReport
-from claudechestra.secrets import ANTHROPIC_API_KEY
 from claudechestra.vault.git import SyncResult, VaultSync
-from claudechestra.vault.note import set_fields
-from tests.fakes import FakePlanner, FakeSecretStore
-from tests.gitrepo import Vaults, git, owner_commit
-
-GIT = shutil.which("git")
-needs_git = pytest.mark.skipif(GIT is None, reason="git not installed")
-
-FAKE = EntryPoint(name="fake", value="tests.fake_module:module", group=ENTRY_POINT_GROUP)
-KEY = "sk-ant-daemon-test-secret"
-NOTE = (
-    "---\nstatus: new\ncreated: 2026-12-05T21:10\nrun_id:\nplan_sha:\n---\n# Echo\n\nEcho hello.\n"
-)
-
-
-def echo_plan(task: Task, run_id: str) -> Plan:
-    return Plan(
-        steps=[
-            Step(
-                skill="fake.echo",
-                inputs={"text": "hello"},
-                outputs=[f"/out/{run_id}/echo.txt"],
-                commands=[],
-                risk="write",
-            )
-        ],
-        summary="Echo hello.",
-        run_id=run_id,
-    )
-
-
-def which_from(found: dict[str, str]) -> Which:
-    return found.get
-
-
-def make_config(tmp_path: Path, vault: Path, **kw: object) -> CoreConfig:
-    music = tmp_path / "Music"
-    music.mkdir(exist_ok=True)
-    data: dict[str, object] = {
-        "vault": vault,
-        "output_root": tmp_path / "AgentOutput",
-        "allowed_inputs": [music],
-        "enabled_modules": ["fake"],
-        **kw,
-    }
-    return CoreConfig.model_validate(data)
-
-
-def make_deps(tmp_path: Path, **kw: object) -> RunDeps:
-    deps = RunDeps(
-        config_path=tmp_path / "config.toml",
-        home=tmp_path,
-        secrets=FakeSecretStore({ANTHROPIC_API_KEY: KEY}),
-        entry_points=[FAKE],
-        env={},
-        which=which_from({"fake-tool": "/opt/bin/fake-tool"}),
-        planner=FakePlanner(echo_plan),
-        log_file=tmp_path / "logs" / "core.log",
-    )
-    return replace(deps, **kw)  # type: ignore[arg-type]
-
-
-def phone_push(vaults: Vaults, rel: str, text: str, message: str = "phone edit") -> None:
-    git(vaults.phone, "pull", "-q", "--rebase")
-    owner_commit(vaults.phone, rel, text, message)
-    git(vaults.phone, "push", "-q")
-
-
-def phone_read(vaults: Vaults, rel: str) -> str:
-    git(vaults.phone, "pull", "-q", "--rebase")
-    return (vaults.phone / rel).read_text()
-
+from tests.fakes import FakeSecretStore
+from tests.gitrepo import Vaults, git, needs_git, owner_commit, phone_push, phone_read
+from tests.rundeps import NOTE, make_config, make_deps, which_from
 
 # --- build_daemon: every component wired -------------------------------------------------
-
-
-@needs_git
-def test_daemon_plans_runs_and_commits_logs_and_kb_notes(tmp_path: Path, vaults: Vaults) -> None:
-    config = make_config(tmp_path, vaults.mac)
-    daemon = build_daemon(config, make_deps(tmp_path))
-    phone_push(vaults, "Agent/Inbox/echo.md", NOTE)
-
-    first = daemon.run_cycle()
-
-    assert first.handled == ("Agent/Tasks/echo.md",)
-    planned = phone_read(vaults, "Agent/Tasks/echo.md")
-    assert "status: planned" in planned
-    assert "fake.echo" in planned
-
-    phone_push(vaults, "Agent/Tasks/echo.md", set_fields(planned, status=TaskStatus.APPROVED), "ok")
-    second = daemon.run_cycle()
-
-    assert second.push is not None
-    assert second.push.ok
-    done = phone_read(vaults, "Agent/Tasks/echo.md")
-    assert "status: done" in done
-    run_id = next(
-        line.split(":", 1)[1].strip() for line in done.splitlines() if line.startswith("run_id:")
-    )
-    # Run log and the KB note the skill wrote are committed by the agent and on the remote.
-    log_rel = f"Agent/Logs/{run_id}.md"
-    assert (vaults.phone / log_rel).exists()
-    assert (vaults.phone / "KB/fake/echo.md").read_text() == "hello\n"
-    authors = git(vaults.phone, "log", "--format=%an", "--", log_rel, "KB/fake/echo.md")
-    assert set(authors.splitlines()) == {"agent"}
-    assert (tmp_path / "AgentOutput" / run_id / "echo.txt").read_text() == "hello"
 
 
 @needs_git
