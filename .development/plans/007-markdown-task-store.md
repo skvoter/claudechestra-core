@@ -1,5 +1,14 @@
 # Plan 007 — Markdown-folder TaskSource and TaskStore
 
+## Decisions (owner review)
+
+1. Archive age = file mtime (option A).
+2. The untracked/uncommitted inbox-note commit failure is out of scope; a follow-up task will handle it. The PR lists it as a known issue.
+3. `append_section` keeps replacing the section body.
+4. New scope: `read_section(task_id: str, section: str) -> str | None` on `MarkdownTaskStore`, delegating to `note.read_section`. Task 012 adds it to the `TaskStore` Protocol in `interfaces.py`. 007 does **not** edit `interfaces.py`, to avoid a merge conflict.
+
+All other [Guess]es are accepted.
+
 ## Summary
 
 Add `MarkdownTaskStore`, the Phase 1 file adapter over the vault clone's `Agent/` folder. It implements `TaskSource.poll` and `TaskStore.get` / `update` / `append_section` (task 002). All note text logic stays in `vault/note.py` (task 005); this class only reads, writes and moves files. It also archives finished tasks after 7 days, and records every vault-relative path it changed so the poller (task 015) can commit exactly those through `VaultSync.commit` (task 006). It never touches anything outside `Agent/`.
@@ -52,6 +61,7 @@ class MarkdownTaskStore:
     def get(self, task_id: str) -> Task
     def update(self, task_id: str, *, status=None, run_id=None, plan_sha=None) -> None
     def append_section(self, task_id: str, section: str, text: str) -> None
+    def read_section(self, task_id: str, section: str) -> str | None   # 012 adds it to the Protocol
     # housekeeping
     def archive(self, now: datetime | None = None) -> list[str]   # new vault-relative paths
     def touched_paths(self) -> list[str]
@@ -65,6 +75,7 @@ class MarkdownTaskStore:
 - **Atomic write**: `tempfile.NamedTemporaryFile(dir=<same folder>, prefix=".", suffix=".tmp", delete=False)`. Write bytes encoded as UTF-8, flush, `os.fsync`, then `os.replace` onto the target. The temp file is removed if anything fails. If the new text is identical to the old, nothing is written and nothing is marked as touched (so the orchestrator can call `update` freely).
 - **`update`**: `set_fields(text, status=…, run_id=…, plan_sha=…)`, then an atomic write.
 - **`append_section`**: `section` must be `"Plan"` or `"Result"` (else `ValueError`). Then `replace_section`, then an atomic write. [Guess] The name says "append", but per its docstring ("write text under a section") it **replaces** the section body. A re-plan must replace the old plan, and the plan hash covers the whole section. See Open questions.
+- **`read_section`**: `section` must be `"Plan"` or `"Result"` (else `ValueError`). Returns `note.read_section(text, section)`: the raw text, or `None` if the heading is missing.
 - **`poll`**:
   1. Inbox pickup: for each `Agent/Inbox/*.md` (top level only, sorted, dotfiles ignored), parse it. If `status == new`, move it to `Agent/Tasks/` under the same name with `os.rename`. If that name is taken, it adds `-2`, `-3`, … before `.md` (`foo.md` → `foo-2.md`) [Guess on the format]. It never overwrites: it checks the target first, and the agent is the only writer during a cycle. Both paths are recorded as touched. Notes with any other status, or that fail to parse, stay in the Inbox. Parse failures go to `skipped`.
   2. Selection: for each `Agent/Tasks/*.md` (sorted), parse it and return those with status `new`, `approved`, `rejected` or `running`. `planned`, `done` and `failed` are not returned. A parse failure (`NoteFormatError`, `UnicodeDecodeError`) goes to `skipped` and is logged through `logging.getLogger(__name__)` at WARNING. It never stops the poll.
@@ -92,6 +103,7 @@ get / update / append_section:
 - `test_update_without_change_writes_nothing`: `update(id)` with all `None`, or with the current values, leaves the mtime unchanged and touched empty.
 - `test_append_section_writes_plan_and_result`: read back with `note.read_section`. A second call replaces the body.
 - `test_append_section_rejects_unknown_section`.
+- `test_read_section_returns_raw_text_or_none`: after `append_section`, returns what `note.read_section` returns. A note without `## Result` gives `None`. An unknown section raises `ValueError`. A bad id raises `TaskIdError`.
 - `test_write_is_atomic_no_temp_left`: no leftover `.tmp` files after a write. When the write fails (content with a `##` heading gets a `ValueError` from `note.py`), the original file is byte-identical and nothing is left over.
 - `test_get_missing_raises_file_not_found`.
 - `test_task_id_traversal_raises`, parametrised over `../x.md`, `Agent/Tasks/../../KB/x.md`, `/abs/Agent/Tasks/x.md`, `Agent/Inbox/x.md`, `KB/x.md`, `Agent/Tasks/sub/x.md`, `Agent/Tasks/x.txt` and `Agent\\Tasks\\x.md`. Each raises `TaskIdError` for `get`, `update` and `append_section`.
@@ -107,7 +119,7 @@ touched paths:
 - `test_touched_paths_dedup_and_reset`.
 
 Protocols:
-- `test_conforms_to_protocols`: `source: TaskSource = store`, `tasks: TaskStore = store`. mypy checks this in `make typecheck`.
+- `test_conforms_to_protocols`: `source: TaskSource = store`, `tasks: TaskStore = store`. mypy checks this in `make typecheck`. Once 012 merges, the same assignment covers `read_section`.
 
 ## Spec updates
 
