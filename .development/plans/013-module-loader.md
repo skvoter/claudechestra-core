@@ -12,8 +12,8 @@ Work happens in the worktree `/private/tmp/claude-501/s/651349712021/scratchpad/
    ```python
    @dataclass(frozen=True)
    class ModuleRef:
-       package: str                                  # import name holding claudechestra.toml
-       settings_model: type[BaseModel] | None = None # validates merged settings
+       package: str  # import name holding claudechestra.toml
+       settings_model: type[BaseModel] | None = None  # validates merged settings
    ```
    It is defined in `src/claudechestra/interfaces.py`, because that file holds the contract modules code against, and loader.py would otherwise need to import it back. It is re-exported from `claudechestra/__init__.py`. The entry point value must resolve to a `ModuleRef` instance; anything else marks the module invalid.
 2. **Manifest is read with `importlib.resources.files(ref.package) / "claudechestra.toml"`.** The loader only cares that the file sits inside the package. See open question 1 for where module repos keep the file.
@@ -122,4 +122,8 @@ All tests use real `EntryPoint` objects and real packages on `sys.path`, with no
 3. Broken fake modules are generated in `tmp_path` by a helper. There are no static `tests/fake_module_bad_*/` dirs.
 4. The `env` keyword on `load_modules` is accepted.
 5. All [Guess] items above are accepted.
-6. Spec edits are applied to `specs/module-contract.md` and `specs/core.md` with small targeted edits.
+6. Implementation note found while coding: `SpecifierSet(">=0.1").contains("0.1.0.dev0", prereleases=True)` is False, because a dev release sorts *before* its release. So the core version is compared by its release part (`Version(core).base_version`, e.g. `0.1.0`). A pre-release of core therefore counts as its release, and `0.2.0.dev0` is outside `<0.2`. The behaviour is the one the task asked for.
+7. The registry-wide skill-name uniqueness guard is dropped. Skill names are `<id>.<name>`, duplicates within a module are rejected by the manifest, and duplicate ids are rejected by the loader, so the guard would be dead code.
+8. `ModuleRef` is a frozen pydantic model, not a dataclass. `interfaces.py` already imports `BaseModel`/`ConfigDict`, so the addition is one appended class with no import changes, which keeps a merge with 012 trivial.
+9. The tmp-package builder is a `make_module` fixture in `tests/modules/conftest.py` (not `tests/modules/modpkg.py`), so tests don't import fixtures by hand.
+10. Spec edits are applied to `specs/module-contract.md` and `specs/core.md` with small targeted edits.
