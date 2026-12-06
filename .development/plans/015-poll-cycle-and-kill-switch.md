@@ -1,5 +1,14 @@
 # Plan 015 — Poll cycle and kill switch
 
+## Decisions (owner review)
+
+1. The explicit `kb_paths` argument on `VaultSync.commit` is accepted: only `KB/<module id>/...md`, only through `kb_paths`.
+2. A path the agent may not commit fails the whole commit loudly: `SyncSafetyError` is caught by `AgentCommitter`, logged at ERROR, notified as `SYNC_ERROR`, and the touched paths are kept (never silently dropped). The cycle still finishes (push runs), so the next cycle runs. A test checks that a disallowed path produces the notice and no commit.
+3. `LocalRunner.reset_touched()` is added (one method and its test only; 011 is editing `runner/local.py`).
+4. A paused cycle does nothing after the pull: no poll, no commit, no push, not even leftover commits.
+
+All [Guess]es are accepted.
+
 ## Summary
 
 One poll cycle as a plain method, driven by tests against real temp git repos (bare remote + "mac" + "phone" clones from `tests/conftest.py`):
