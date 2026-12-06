@@ -13,6 +13,24 @@ Work happens in the worktree `/private/tmp/claude-501/s/651349712021/scratchpad/
 `012-orchestrator`, branched from `origin/develop` (001–006 merged). Tasks 007, 008, 009 and 013 are
 in progress in parallel.
 
+## Owner decisions (review of this plan)
+
+- **Q1 approved**: `TaskStore.read_section(task_id: str, section: str) -> str | None` is added to the Protocol here; 007 implements it with this exact signature.
+- **Q2 approved**: the plan is embedded as hidden `plan:data` JSON inside the markers.
+- **Q3 approved**: after a planner error, no retry until the note's request or feedback changes.
+- **Q4 approved**: no suitable skill → zero-step plan, `planned`; approving it → `done` with "Nothing to do".
+- **Q5 changed: durable refusal of re-runs.** When a run finishes (`done` or `failed`, including
+  "interrupted" and the zero-step "nothing to do"), `## Result` records its run id in a hidden line
+  `<!-- run:<run_id> status:<done|failed> -->` (plus a visible `Run: `<run_id>`` line). On `approved`,
+  **before** the hash check, the orchestrator reads `## Result` now; if the task's `run_id` is recorded
+  there it refuses to run, notifies `invalid_transition` and logs it, and restores the recorded final
+  status so it isn't re-logged every poll [Guess]. Because this check runs first, a later hash-mismatch
+  note (which replaces `## Result`) can never erase a record for that run id. Tests:
+  `test_reapproval_after_done_is_refused`, `test_reapproval_after_failed_is_refused`,
+  `test_reapproval_refused_after_restart` (fresh `Orchestrator` on the same store),
+  `test_reapproval_after_interrupted_is_refused`.
+- All other [Guess] items accepted. Q5 risk below is resolved by this.
+
 ## Gaps found while analysing (they shape the design below)
 
 1. **The orchestrator cannot read `## Plan` through `TaskStore`.** The Protocol has `get`/`update`/
@@ -205,8 +223,8 @@ No markers are needed: everything is offline and in memory.
 - Risk: phone editors that reformat markdown (list markers, smart quotes) cause a mismatch → back to
   `planned`. That is the safe direction, but it could be annoying. Only whitespace and line endings
   are normalised.
-- Risk: there is no durable guard against re-running a finished task if the owner flips `done` back
-  to `approved` after a restart. The hash still matches and `run_id` is the same. See Q5.
+- Re-running a finished task is refused durably via the run record in `## Result` (Q5 decision).
+  [Guess] the refusal restores the recorded final status.
 - Risk: the Protocol change (`read_section`) collides with 007 in parallel. The fix is trivial, but
   whichever PR merges second must reconcile it.
 - Events go through `Notifier.notify` plus `logging`. No `EventSink` yet (Phase 1b).
