@@ -1,0 +1,18 @@
+[module]
+id = "fake"
+name = "claudechestra-fake"
+version = "0.3.0"
+core = ">=0.1,<0.2"
+description = "Fake module for core tests"
+
+[requirements]
+system = ["fake-tool"]
+
+[settings]
+greeting = "hi"
+repeat = 1
+
+[[skills]]
+name = "echo"
+entry = "tests.fake_module.skills:Echo"
+risk = "write"
