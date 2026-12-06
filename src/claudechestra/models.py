@@ -97,6 +97,18 @@ class CommandResult(_Model):
     timed_out: bool
 
 
+class CommandRecord(_Model):
+    """One external command as the audit log records it (``specs/safety.md`` Audit)."""
+
+    tool: str
+    argv: list[str]
+    """Arguments as passed, paths as strings; the tool name is not included."""
+    exit_code: int
+    duration_s: float
+    timed_out: bool
+    output_tail: str
+
+
 class NoteRef(_Model):
     """A knowledge-base note found by a search."""
 

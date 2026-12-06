@@ -10,6 +10,7 @@ child on timeout. One run at a time. Not replaceable by modules.
 import logging
 import multiprocessing
 import os
+import signal
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -27,11 +28,14 @@ from claudechestra.interfaces import (
     Skill,
     SkillLookup,
 )
-from claudechestra.models import Plan, RunResult, SkillResult, Step
-from claudechestra.runner.context import NoCommands, ScopedKnowledgeBase, StepContext
+from claudechestra.models import CommandRecord, Plan, RunResult, SkillResult, Step
+from claudechestra.runner.commands import CommandHelper
+from claudechestra.runner.context import ScopedKnowledgeBase, StepContext
 from claudechestra.runner.jail import JailedFiles, PathJail
 
 _KILL_GRACE_S = 5.0
+_COMMAND_GRACE_S = 2.0
+"""Commands time out this long before the run does, so the helper kills tools first."""
 
 
 class RunnerBusyError(RuntimeError):
@@ -60,6 +64,11 @@ class LogLine:
 
 
 @dataclass(frozen=True)
+class CommandRan:
+    record: CommandRecord
+
+
+@dataclass(frozen=True)
 class StepDone:
     index: int
     result: SkillResult
@@ -76,7 +85,7 @@ class Finished:
     kb_touched: tuple[str, ...]
 
 
-Message = StepStarted | LogLine | StepDone | StepFailed | Finished
+Message = StepStarted | LogLine | CommandRan | StepDone | StepFailed | Finished
 
 
 @dataclass(frozen=True)
@@ -97,6 +106,7 @@ class _ChildJob:
     output_dir: Path
     kb: TrackedKnowledgeBase
     niceness: int
+    timeout_s: float = 1800
 
 
 class LocalRunner:
@@ -159,6 +169,7 @@ class LocalRunner:
                 output_dir=ctx.output_dir,
                 kb=self._kb,
                 niceness=self._niceness,
+                timeout_s=self._timeout_s,
             )
             outputs, errors = self._supervise(job, plan, log)
         result = RunResult(
@@ -233,6 +244,8 @@ class LocalRunner:
                         log.step(index, plan.steps[index])
                     case LogLine(text):
                         log.line(text)
+                    case CommandRan(record):
+                        log.command(record)
                     case StepDone(index, result):
                         outputs.extend(result.outputs)
                         log.line(f"step {index + 1} done: {result.message}")
@@ -257,14 +270,33 @@ class LocalRunner:
 def _child_main(job: _ChildJob, conn: Connection) -> None:  # pragma: no cover - runs in child
     os.nice(job.niceness)
     try:
-        _execute(job, conn.send)
+        _execute(job, conn.send, on_commands=_kill_tools_on_sigterm)
     finally:
         conn.close()
 
 
-def _execute(job: _ChildJob, send: Callable[[Message], None]) -> None:
+def _kill_tools_on_sigterm(commands: CommandHelper) -> None:  # pragma: no cover - child only
+    """When the parent terminates the run, take the running tool (and its children) down too."""
+
+    def handler(signum: int, frame: object) -> None:
+        commands.kill_active()
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, handler)
+
+
+def _execute(
+    job: _ChildJob,
+    send: Callable[[Message], None],
+    *,
+    on_commands: Callable[[CommandHelper], None] = lambda _: None,
+) -> None:
     """The run process's work: run the steps in order, stop at the first failure."""
-    files = JailedFiles(PathJail(job.read_roots, job.output_dir))
+    jail = PathJail(job.read_roots, job.output_dir)
+    files = JailedFiles(jail)
+    deadline = time.monotonic() + job.timeout_s - _COMMAND_GRACE_S
+    commands = CommandHelper(jail, _SendCommandLog(send), deadline)
+    on_commands(commands)
     log = logging.Logger("claudechestra.run")
     log.setLevel(logging.INFO)
     log.addHandler(_SendHandler(send))
@@ -275,7 +307,7 @@ def _execute(job: _ChildJob, send: Callable[[Message], None]) -> None:
             files=files,
             kb=ScopedKnowledgeBase(job.kb, step.module_id),
             log=log,
-            commands=NoCommands(),
+            commands=commands,
         )
         try:
             result = step.skill.run(ctx, step.inputs)
@@ -284,6 +316,19 @@ def _execute(job: _ChildJob, send: Callable[[Message], None]) -> None:
             break
         send(StepDone(step.index, result))
     send(Finished(tuple(job.kb.touched_paths())))
+
+
+class _SendCommandLog:
+    """The helper's ``CommandLog`` in the run process: forwards entries to the parent."""
+
+    def __init__(self, send: Callable[[Message], None]) -> None:
+        self._send = send
+
+    def command(self, record: CommandRecord) -> None:
+        self._send(CommandRan(record))
+
+    def line(self, text: str) -> None:
+        self._send(LogLine(text))
 
 
 class _SendHandler(logging.Handler):

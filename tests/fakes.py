@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from claudechestra.interfaces import RunContext, Skill, SkillContext
 from claudechestra.models import (
+    CommandRecord,
     Event,
     EventKind,
     Plan,
@@ -282,6 +283,27 @@ class LogSkill(_FakeSkillBase):
         return SkillResult(outputs=[], message="logged")
 
 
+class CommandInputs(BaseModel):
+    tool: str
+    args: list[str] = []
+    reads: list[str] = []
+    writes: list[str] = []
+
+
+class CommandSkill(_FakeSkillBase):
+    """Runs ``tool`` through ``ctx.commands`` and reports its exit code."""
+
+    name = "fake.command"
+    inputs: type[BaseModel] = CommandInputs
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        assert isinstance(inputs, CommandInputs)
+        result = ctx.commands.run(
+            inputs.tool, inputs.args, reads=inputs.reads, writes=inputs.writes
+        )
+        return SkillResult(outputs=[], message=f"exit {result.exit_code}")
+
+
 FAKE_RUNNER_SKILLS: tuple[Skill, ...] = (
     WriteFileSkill(),
     FailSkill(),
@@ -292,6 +314,7 @@ FAKE_RUNNER_SKILLS: tuple[Skill, ...] = (
     ExitSkill(),
     DestructiveSkill(),
     LogSkill(),
+    CommandSkill(),
 )
 
 
@@ -338,6 +361,11 @@ class FakeRunLog:
 
     def line(self, text: str) -> None:
         self.entries.append(text)
+
+    def command(self, record: CommandRecord) -> None:
+        argv = " ".join([record.tool, *record.argv])
+        suffix = " timed out" if record.timed_out else ""
+        self.entries.append(f"$ {argv} -> {record.exit_code}{suffix}")
 
     def finish(self, result: RunResult) -> None:
         self.result = result

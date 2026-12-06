@@ -1,14 +1,13 @@
 """The ``SkillContext`` a step runs with: jailed files, module settings, a module-scoped KB."""
 
 import logging
-from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from pydantic import BaseModel
 
 from claudechestra.interfaces import Commands, Files, KnowledgeBase
-from claudechestra.models import CommandResult, NoteRef
+from claudechestra.models import NoteRef
 from claudechestra.vault.kb import KBPathError
 
 
@@ -49,17 +48,3 @@ class ScopedKnowledgeBase:
                 f"KB/{self._module_id}/: {path!r}"
             )
         self._kb.write(path, text)
-
-
-class NoCommands:
-    """Stands in for the command helper until task 011: any external command fails the step."""
-
-    def run(
-        self,
-        tool: str,
-        args: Sequence[str | Path],
-        *,
-        reads: Sequence[str | Path] = (),
-        writes: Sequence[str | Path] = (),
-    ) -> CommandResult:
-        raise NotImplementedError(f"external commands ({tool!r}) arrive with task 011")

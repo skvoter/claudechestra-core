@@ -1,3 +1,4 @@
+import pickle
 from datetime import datetime
 from typing import Any
 
@@ -5,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from claudechestra.models import (
+    CommandRecord,
     Event,
     EventKind,
     Plan,
@@ -138,3 +140,19 @@ def test_event_kind_parses_from_string() -> None:
 def test_event_rejects_unknown_kind() -> None:
     with pytest.raises(ValidationError):
         Event.model_validate({"ts": "2026-12-06T10:15:30", "kind": "exploded", "message": "m"})
+
+
+def test_command_record_is_frozen_strict_and_picklable() -> None:
+    record = CommandRecord(
+        tool="echo",
+        argv=["hello", "/tmp/x"],
+        exit_code=0,
+        duration_s=0.01,
+        timed_out=False,
+        output_tail="hello\n",
+    )
+    assert pickle.loads(pickle.dumps(record)) == record
+    with pytest.raises(ValidationError):
+        CommandRecord.model_validate({**record.model_dump(), "extra": 1})
+    with pytest.raises(ValidationError):
+        record.exit_code = 1  # type: ignore[misc]
