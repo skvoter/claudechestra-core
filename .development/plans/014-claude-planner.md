@@ -192,3 +192,14 @@ when no key is found in the Keychain or `ANTHROPIC_API_KEY`)
    SDK's own credential lookup (`ANTHROPIC_API_KEY` / `ant auth login`)? Spec says Keychain
    only, so plan fails.
 4. OK to add `planner/tools.py` beyond the files listed in the task?
+
+## Review decisions (approved)
+
+1. Server-side refusal fallback (`fallbacks="default"`) stays on by default.
+2. No `planner_effort` config for now.
+3. API key from the Keychain only: `make_claude_planner` fails if the key is missing; no
+   fallback to `ANTHROPIC_API_KEY` or the SDK's own lookup. Task 016's doctor reports a
+   missing key. (The `llm` test therefore also reads the key from the Keychain only.)
+4. `planner/tools.py` as a separate module is fine.
+
+All [Guess] items above are accepted.
