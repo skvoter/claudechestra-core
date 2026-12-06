@@ -11,19 +11,23 @@
 | Path jail inside a run                 | test_safety_jail_write_outside_fails_step               |
 | Vault is never a read root             | test_safety_vault_never_a_read_root                     |
 | Skills write KB only under their module| test_safety_kb_writes_limited_to_module_folder          |
+| Audit: commands in Agent/Logs/<run>.md | test_safety_audit_commands_in_run_log_file              |
 """
 
 import os
 import threading
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from claudechestra.interfaces import RunContext, RunLog, Runner, SkillLookup
-from claudechestra.models import Plan, Risk, Step
+from claudechestra.models import CommandRecord, Plan, Risk, Step
+from claudechestra.runner.audit import MarkdownRunLog
 from claudechestra.runner.local import (
+    CommandRan,
     Finished,
     LocalRunner,
     LogLine,
@@ -38,6 +42,8 @@ from claudechestra.runner.local import (
 )
 from claudechestra.vault.kb import MarkdownKnowledgeBase
 from tests.fakes import (
+    CommandInputs,
+    CommandSkill,
     DestructiveSkill,
     EscapeSkill,
     ExitSkill,
@@ -430,3 +436,76 @@ def test_execute_shares_one_jail_across_steps(tmp_path: Path) -> None:
     _execute(job, sent.append)
     assert isinstance(sent[3], StepFailed)
     assert "already exists" in sent[3].error
+
+
+def test_execute_gives_skills_the_command_helper(tmp_path: Path) -> None:
+    settings = FakeModuleSettings()
+    job, _ = _job(
+        tmp_path,
+        _ChildStep(0, CommandSkill(), settings, CommandInputs(tool="echo", args=["hi"]), "fake"),
+    )
+    sent: list[Message] = []
+    _execute(job, sent.append)
+    assert sent[0] == StepStarted(0)
+    assert isinstance(sent[1], CommandRan)
+    assert sent[1].record == CommandRecord(
+        tool="echo",
+        argv=["hi"],
+        exit_code=0,
+        duration_s=sent[1].record.duration_s,
+        timed_out=False,
+        output_tail="hi",
+    )
+    assert isinstance(sent[2], StepDone)
+    assert sent[2].result.message == "exit 0"
+
+
+def test_execute_refused_command_fails_step_and_is_logged(tmp_path: Path) -> None:
+    settings = FakeModuleSettings()
+    job, _ = _job(
+        tmp_path,
+        _ChildStep(0, CommandSkill(), settings, CommandInputs(tool="sudo", args=["ls"]), "fake"),
+    )
+    sent: list[Message] = []
+    _execute(job, sent.append)
+    assert sent[1] == LogLine("command refused: sudo: 'sudo' is not allowed")
+    assert sent[2] == StepFailed(0, "CommandRefusedError: 'sudo' is not allowed")
+
+
+def test_safety_audit_commands_in_run_log_file(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    runner = LocalRunner(
+        skills=fake_skill_registry(),
+        read_roots=[env.inputs],
+        vault=env.vault,
+        kb=env.kb,
+        run_log_factory=partial(MarkdownRunLog, env.vault),
+        timeout_s=60,
+    )
+    ctx = env.ctx("run-audit")
+    result = runner.run(
+        plan(
+            fake_step(CommandSkill(), tool="echo", args=["audited"]),
+            fake_step(CommandSkill(), tool="sudo", args=["ls"]),
+            run_id="run-audit",
+        ),
+        ctx,
+    )
+    assert result.status == "failed"
+    assert result.log_path == "Agent/Logs/run-audit.md"
+    text = (env.vault / result.log_path).read_text()
+    assert text.index("## Step 1: fake.command") < text.index("$ echo audited")
+    assert "exit 0 · " in text
+    assert text.index("## Step 2: fake.command") < text.index("command refused: sudo")
+    assert "## Result\n\n- Status: failed\n" in text
+
+
+def test_command_helper_shares_the_run_deadline(tmp_path: Path) -> None:
+    """A tool outliving the run is killed by the helper before the runner kills the child."""
+    env = make_env(tmp_path, timeout_s=3)
+    ctx = env.ctx()
+    started = time.monotonic()
+    result = env.runner.run(plan(fake_step(CommandSkill(), tool="sleep", args=["30"])), ctx)
+    assert time.monotonic() - started < 15
+    assert result.status == "done"
+    assert any(e.startswith("$ sleep 30 -> ") and e.endswith("timed out") for e in env.log.entries)
