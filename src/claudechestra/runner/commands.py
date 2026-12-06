@@ -3,10 +3,11 @@
 A tool is a bare name found on ``PATH`` and is never run through a shell. Denylisted tools
 (``sudo``, ``rm``, shells, network tools, ...) and ``rsync`` to a remote target are refused.
 File arguments are declared as ``reads``/``writes`` and checked by the run's path jail; any
-argument that looks like a path (a ``Path``, or a string starting with ``/`` or ``~``) must be
-declared. The tool runs in its own process group, with a minimal environment, in the output
-dir, and is killed (with its children) when the run's time is up. Every command is logged;
-a failing or timed-out command is returned, not raised.
+argument that looks like a path (a ``Path``, or a string starting with ``/`` or ``~``, also
+after the first ``=`` as in ``--out=/x``) must be declared. The tool runs in its own process
+group, with a minimal environment, in the output dir, and is killed (with its children) when
+the run's time is up. Every command is logged; a failing or timed-out command is returned,
+not raised.
 """
 
 import contextlib
@@ -140,7 +141,8 @@ class CommandHelper:
         declared = {self._jail.check_read(p) for p in reads}
         declared |= {self._jail.check_new_file(p) for p in writes}
         for arg in args:
-            if _looks_like_path(arg) and Path(arg).resolve(strict=False) not in declared:
+            path = _path_part(arg)
+            if path is not None and Path(path).resolve(strict=False) not in declared:
                 raise CommandRefusedError(
                     f"path argument {str(arg)!r} is not declared in reads or writes"
                 )
@@ -191,8 +193,15 @@ class CommandHelper:
         )
 
 
-def _looks_like_path(arg: str | Path) -> bool:
-    return isinstance(arg, Path) or arg.startswith(("/", "~"))
+def _path_part(arg: str | Path) -> str | Path | None:
+    """The path an argument carries, if any: a ``Path``, or a string (or the part after its
+    first ``=``, as in ``--out=/x``) starting with ``/`` or ``~``."""
+    if isinstance(arg, Path):
+        return arg
+    for candidate in (arg, arg.partition("=")[2]):
+        if candidate.startswith(("/", "~")):
+            return candidate
+    return None
 
 
 def _read_tail(stream: IO[bytes], tail: deque[str]) -> None:

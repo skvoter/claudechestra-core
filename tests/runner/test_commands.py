@@ -313,3 +313,33 @@ def _gone(pid: int, wait_s: float = 5) -> bool:
             return True
         time.sleep(0.05)
     return False
+
+
+def test_option_embedded_path_undeclared_refused(inputs: Path, out: Path, log: FakeRunLog) -> None:
+    with pytest.raises(CommandRefusedError, match="not declared"):
+        helper(inputs, out, log).run("echo", [f"--out={out / 'x'}"])
+    assert log.entries[0].startswith("command refused: echo:")
+
+
+def test_option_embedded_tilde_path_refused(inputs: Path, out: Path, log: FakeRunLog) -> None:
+    with pytest.raises(CommandRefusedError, match="not declared"):
+        helper(inputs, out, log).run("echo", ["--out=~/x"])
+
+
+def test_option_embedded_declared_path_allowed(inputs: Path, out: Path, log: FakeRunLog) -> None:
+    target = out / "x"
+    result = helper(inputs, out, log).run("echo", [f"--out={target}"], writes=[target])
+    assert result.exit_code == 0
+    assert result.output_tail == f"--out={target}"
+
+
+def test_option_without_path_allowed(inputs: Path, out: Path, log: FakeRunLog) -> None:
+    result = helper(inputs, out, log).run("echo", ["--mode=fast", "a=b=/c"])
+    assert result.exit_code == 0
+
+
+def test_separate_option_path_still_needs_declaring(
+    inputs: Path, out: Path, log: FakeRunLog
+) -> None:
+    with pytest.raises(CommandRefusedError, match="not declared"):
+        helper(inputs, out, log).run("echo", ["-i", "/x"])

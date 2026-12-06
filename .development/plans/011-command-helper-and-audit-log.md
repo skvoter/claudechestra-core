@@ -182,4 +182,6 @@ No new dependencies. Tests use `echo`, `false`, `sleep`, `seq`, `printenv`, `pwd
 3. Addition: a plain `str` argument starting with `/` or `~` is refused unless it is declared in `reads`/`writes` (and so jail-checked), in addition to undeclared `Path` arguments. Declared strings are compared by their resolved path (`~` expanded). Tests: a declared path string is allowed; undeclared `/...` and `~/...` strings are refused.
 4. No configurable tool search path. Task 017's launchd plist sets `PATH` to include `/opt/homebrew/bin`; mentioned in the PR.
 
+5. Addition (after the PR opened): a plain `str` argument containing `=` has the part after its first `=` checked by the same rule, so `--out=/x` and `--out=~/x` must be declared (and `~` can never pass the jail). `--mode=fast` is unaffected. Tests: `test_option_embedded_path_undeclared_refused`, `test_option_embedded_tilde_path_refused`, `test_option_embedded_declared_path_allowed`, `test_option_without_path_allowed`, `test_separate_option_path_still_needs_declaring`.
+
 All `[Guess]` items above are accepted.
