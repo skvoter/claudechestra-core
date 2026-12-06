@@ -15,6 +15,7 @@ from claudechestra.models import (
     Risk,
     RunResult,
     SkillResult,
+    Step,
     StepPreview,
     Task,
     TaskStatus,
@@ -199,6 +200,43 @@ class Runner(Protocol):
 
     def run(self, plan: Plan, ctx: RunContext) -> RunResult:
         """Run every step and report the result."""
+        ...
+
+
+class SkillLookup(Protocol):
+    """Finds an enabled skill and its module's settings; ``SkillRegistry`` implements it."""
+
+    def get(self, name: str) -> Skill:
+        """An enabled skill by full name; raises ``KeyError`` if unknown or disabled."""
+        ...
+
+    def settings_for(self, skill_name: str) -> BaseModel:
+        """The settings of the module providing the skill; raises ``KeyError`` like ``get``."""
+        ...
+
+
+class RunLog(Protocol):
+    """The audit log of one run (``Agent/Logs/<run_id>.md``); written by the runner only."""
+
+    @property
+    def path(self) -> str:
+        """Vault-relative path of the log note."""
+        ...
+
+    def begin(self, plan: Plan, ctx: RunContext) -> None:
+        """Record the start of the run."""
+        ...
+
+    def step(self, index: int, step: Step) -> None:
+        """Record that step ``index`` (0-based) started."""
+        ...
+
+    def line(self, text: str) -> None:
+        """Record a line: a skill log message, a step result or an error."""
+        ...
+
+    def finish(self, result: RunResult) -> None:
+        """Record the outcome of the run."""
         ...
 
 
