@@ -1,0 +1,135 @@
+"""Vault git sync: pull with rebase, commit as the agent under allowed prefixes, push.
+
+Safety rules (see specs/safety.md): the agent commits only under `allowed_prefixes`,
+aborts a rebase on conflict, and pushes plainly. A rejected push is retried after the
+next pull; history on the remote is never rewritten.
+"""
+
+import os
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+
+DEFAULT_TIMEOUT_S = 60.0
+
+GitRun = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
+"""Runs `git <args>` in the vault and returns the finished process."""
+
+
+def run_git(
+    repo: Path, args: Sequence[str], *, timeout_s: float = DEFAULT_TIMEOUT_S
+) -> subprocess.CompletedProcess[str]:
+    """Run git in `repo` with a timeout and without ever prompting for credentials.
+
+    Raises `subprocess.TimeoutExpired` when the timeout is hit.
+    """
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+        env=os.environ | {"GIT_TERMINAL_PROMPT": "0"},
+        check=False,
+    )
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    ok: bool
+    conflict: bool = False
+    error: str | None = None
+
+
+class SyncSafetyError(Exception):
+    """A commit was asked for a path the agent may not touch."""
+
+
+class GitError(Exception):
+    """git failed in a way the caller did not expect."""
+
+
+class VaultSync:
+    def __init__(
+        self,
+        repo: Path,
+        allowed_prefixes: tuple[str, ...] = ("Agent/",),
+        author: tuple[str, str] = ("agent", "agent@claudechestra.local"),
+        run: GitRun | None = None,
+    ) -> None:
+        if not allowed_prefixes or not all(p.endswith("/") for p in allowed_prefixes):
+            raise ValueError("allowed_prefixes must be folder prefixes ending in '/'")
+        self._repo = repo
+        self._allowed = allowed_prefixes
+        self._author = author
+        self._run: GitRun = run or partial(run_git, repo)
+
+    def pull(self) -> SyncResult:
+        """`git pull --rebase --autostash`; on conflict abort the rebase and report it."""
+        try:
+            proc = self._run(["pull", "--rebase", "--autostash"])
+        except subprocess.TimeoutExpired:
+            self.abort_stale_rebase()
+            return SyncResult(ok=False, error="timeout")
+        if proc.returncode == 0:
+            return SyncResult(ok=True)
+        conflict = self.abort_stale_rebase()
+        return SyncResult(ok=False, conflict=conflict, error=_tail(proc))
+
+    def commit(self, paths: Sequence[str], message: str) -> bool:
+        """Commit exactly `paths` as the agent. Returns False if none of them changed."""
+        for path in paths:
+            self._check_path(path)
+        if not paths:
+            return False
+        self._checked(["add", "-A", "--", *paths])
+        if self._run(["diff", "--cached", "--quiet", "--", *paths]).returncode == 0:
+            return False
+        name, email = self._author
+        identity = ["-c", f"user.name={name}", "-c", f"user.email={email}"]
+        self._checked([*identity, "commit", "-q", "-m", message, "--", *paths])
+        return True
+
+    def push(self) -> SyncResult:
+        """Plain `git push`. If the remote moved, report it; the next cycle pulls first."""
+        try:
+            proc = self._run(["push"])
+        except subprocess.TimeoutExpired:
+            return SyncResult(ok=False, error="timeout")
+        if proc.returncode == 0:
+            return SyncResult(ok=True)
+        return SyncResult(ok=False, error=_tail(proc))
+
+    def abort_stale_rebase(self) -> bool:
+        """Abort a rebase left in progress (e.g. by a crash). True if one was aborted."""
+        if not self._rebase_in_progress():
+            return False
+        self._checked(["rebase", "--abort"])
+        return True
+
+    def _rebase_in_progress(self) -> bool:
+        proc = self._checked(
+            ["rev-parse", "--git-path", "rebase-merge", "--git-path", "rebase-apply"]
+        )
+        return any((self._repo / p).exists() for p in proc.stdout.split())
+
+    def _check_path(self, path: str) -> None:
+        parts = path.split("/")
+        if (
+            path.startswith("/")
+            or any(part in ("", ".", "..") for part in parts)
+            or not path.startswith(self._allowed)
+        ):
+            raise SyncSafetyError(f"agent may not commit {path!r}; allowed: {self._allowed}")
+
+    def _checked(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        proc = self._run(args)
+        if proc.returncode != 0:
+            raise GitError(f"git {args[0]} failed: {_tail(proc)}")
+        return proc
+
+
+def _tail(proc: subprocess.CompletedProcess[str], lines: int = 20) -> str:
+    text = (proc.stderr or proc.stdout).strip()
+    return "\n".join(text.splitlines()[-lines:])
