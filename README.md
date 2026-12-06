@@ -8,6 +8,35 @@ with safety limits it enforces itself. Early development: only the project tooli
 
 The design specs are not in this repository; for now they live in the owner's workspace.
 
+## Configuration
+
+Settings live in `~/.config/claudechestra/config.toml`. Only `vault` is required:
+
+```toml
+vault = "~/Vault"
+# poll_interval_s = 45          # 30-60
+# output_root = "~/AgentOutput"
+# allowed_inputs = ["~/Music", "~/Movies", "~/Downloads"]
+# enabled_modules = ["audio"]
+
+# [modules.audio]               # per-module overrides
+# lufs = -14
+```
+
+A module setting can also be overridden by an environment variable named
+`CLAUDECHESTRA_<MODULE>_<KEY>`, e.g. `CLAUDECHESTRA_AUDIO_LUFS=-9`.
+
+## Secrets
+
+Secrets never go in `config.toml`: keys that look like secrets (`*api_key*`, `*token*`,
+`*secret*`, `*password*`) are rejected. Store them in the macOS Keychain under the service
+`claudechestra`, using either of:
+
+```sh
+uv run keyring set claudechestra anthropic_api_key
+security add-generic-password -s claudechestra -a anthropic_api_key -w
+```
+
 ## Development
 
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.
