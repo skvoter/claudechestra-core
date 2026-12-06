@@ -20,13 +20,13 @@ from typing import Literal
 from claudechestra import __version__
 from claudechestra.config import ConfigError, CoreConfig, default_config_path, load_config
 from claudechestra.modules.loader import LoadReport, Which, discover, load_modules
+from claudechestra.poller import STOP_FILE
 from claudechestra.secrets import ANTHROPIC_API_KEY, KeyringSecretStore, SecretStore
 from claudechestra.vault.git import GitError, GitRun, VaultSync, run_git
 
 Status = Literal["ok", "warn", "fail"]
 
 AGENT_FOLDERS = ("Agent/Inbox", "Agent/Tasks", "Agent/Logs")
-STOP_FILE = "Agent/STOP.md"
 MISSING_TOOL = "missing system tool: "
 NOT_ENABLED = "not listed in enabled_modules"
 _SYMBOLS: dict[Status, str] = {"ok": "✓", "warn": "!", "fail": "✗"}
