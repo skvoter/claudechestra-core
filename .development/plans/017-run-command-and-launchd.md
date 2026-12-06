@@ -268,3 +268,16 @@ git, as elsewhere.
 ## Open questions for the owner
 
 All answered in review (see "Review outcome" above).
+
+## Implementation notes
+
+- `Daemon` takes the poller as a small `Cycle` Protocol (`run_cycle() -> CycleReport`), so the
+  loop tests use a counting fake; `startup()` uses a `VaultSync` with a fake `GitRun` there.
+- `run` exits 1 on a construction error and logs `cannot start: ...` to `core.log`; a failure
+  in `startup()` (e.g. the vault is not a git repo) propagates and exits non-zero, which launchd
+  restarts at most once a minute.
+- Extra tests beyond the plan: `run` without `--once` stops cleanly on SIGTERM (exit 0, old
+  handler restored), and `RunDeps.from_environment(config_path)`.
+- Spec edits (specs/ is not a git repo): `core.md` layout (`daemon.py`, `deploy/`) and CLI
+  table (`run [--once] [--config PATH]`, `doctor --config`); `architecture.md` Deployment
+  (plist keys, PATH, crash recovery); `safety.md` Limits (shared `vault_overlaps`).
