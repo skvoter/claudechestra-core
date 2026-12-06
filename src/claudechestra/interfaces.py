@@ -8,6 +8,7 @@ from typing import BinaryIO, Protocol
 from pydantic import BaseModel, ConfigDict
 
 from claudechestra.models import (
+    CommandRecord,
     CommandResult,
     Event,
     NoteRef,
@@ -233,6 +234,10 @@ class RunLog(Protocol):
 
     def line(self, text: str) -> None:
         """Record a line: a skill log message, a step result or an error."""
+        ...
+
+    def command(self, record: CommandRecord) -> None:
+        """Record an external command run through the command helper."""
         ...
 
     def finish(self, result: RunResult) -> None:
