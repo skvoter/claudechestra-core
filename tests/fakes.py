@@ -1,9 +1,27 @@
 """Reusable in-memory fakes for core Protocols."""
 
+import os
+import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
-from claudechestra.interfaces import RunContext, Skill
-from claudechestra.models import Event, EventKind, Plan, RunResult, Task, TaskStatus
+from pydantic import BaseModel
+
+from claudechestra.interfaces import RunContext, Skill, SkillContext
+from claudechestra.models import (
+    Event,
+    EventKind,
+    Plan,
+    Risk,
+    RunResult,
+    SkillResult,
+    Step,
+    StepPreview,
+    Task,
+    TaskStatus,
+)
+from claudechestra.modules.loader import LoadReport, ModuleReport
+from claudechestra.modules.registry import SkillRegistry
 from claudechestra.vault.note import (
     SectionName,
     parse_note,
@@ -125,6 +143,220 @@ class FakeRunner:
             errors=[],
             log_path=f"Agent/Logs/{ctx.run_id}.md",
         )
+
+
+# --- Runner fakes (task 010) -------------------------------------------------------------
+# Fake skills live at module level so a spawned run process can import (unpickle) them.
+
+
+class FakeModuleSettings(BaseModel):
+    greeting: str = "hi"
+
+
+class NameTextInputs(BaseModel):
+    name: str
+    text: str = ""
+
+
+class SecondsInputs(BaseModel):
+    seconds: float
+
+
+class PathInputs(BaseModel):
+    path: str
+
+
+class NoInputs(BaseModel):
+    pass
+
+
+class _FakeSkillBase:
+    description = "A fake skill for runner tests."
+    risk: Risk = "read"
+    inputs: type[BaseModel] = NoInputs
+
+    def preview(self, inputs: BaseModel, output_dir: Path) -> StepPreview:
+        return StepPreview(outputs=[], commands=[])
+
+
+class WriteFileSkill(_FakeSkillBase):
+    """Writes ``text`` to ``name`` in the run's output dir."""
+
+    name = "fake.write"
+    risk: Risk = "write"
+    inputs: type[BaseModel] = NameTextInputs
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        assert isinstance(inputs, NameTextInputs)
+        path = ctx.files.write_new(ctx.files.output_path(inputs.name), inputs.text)
+        return SkillResult(outputs=[str(path)], message=f"wrote {inputs.name}")
+
+
+class OffModuleSkill(WriteFileSkill):
+    """Same as ``WriteFileSkill`` but in a disabled module."""
+
+    name = "off.write"
+
+
+class FailSkill(_FakeSkillBase):
+    name = "fake.fail"
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        raise ValueError("boom")
+
+
+class SleepSkill(_FakeSkillBase):
+    name = "fake.sleep"
+    inputs: type[BaseModel] = SecondsInputs
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        assert isinstance(inputs, SecondsInputs)
+        time.sleep(inputs.seconds)
+        return SkillResult(outputs=[], message="slept")
+
+
+class NiceProbeSkill(_FakeSkillBase):
+    """Writes the process priority it runs at to ``nice.txt``."""
+
+    name = "fake.nice_probe"
+    risk: Risk = "write"
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        priority = os.getpriority(os.PRIO_PROCESS, 0)
+        path = ctx.files.write_new(ctx.files.output_path("nice.txt"), str(priority))
+        return SkillResult(outputs=[str(path)], message="probed")
+
+
+class EscapeSkill(_FakeSkillBase):
+    """Tries to create a file at ``path``, wherever that is."""
+
+    name = "fake.escape"
+    risk: Risk = "write"
+    inputs: type[BaseModel] = PathInputs
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        assert isinstance(inputs, PathInputs)
+        path = ctx.files.write_new(inputs.path, "escaped")
+        return SkillResult(outputs=[str(path)], message="escaped")
+
+
+class KBWriteSkill(_FakeSkillBase):
+    """Writes a note at ``path`` (relative to ``KB/``)."""
+
+    name = "fake.kb_write"
+    risk: Risk = "write"
+    inputs: type[BaseModel] = PathInputs
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        assert isinstance(inputs, PathInputs)
+        ctx.kb.write(inputs.path, "# Note\n")
+        return SkillResult(outputs=[], message=f"noted {inputs.path}")
+
+
+class ExitSkill(_FakeSkillBase):
+    """Kills its own process without cleanup, like a crash."""
+
+    name = "fake.exit"
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        os._exit(3)
+
+
+class DestructiveSkill(_FakeSkillBase):
+    name = "fake.destroy"
+    risk: Risk = "destructive"
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        return SkillResult(outputs=[], message="destroyed")
+
+
+class LogSkill(_FakeSkillBase):
+    """Logs ``text`` through ``ctx.log``."""
+
+    name = "fake.log"
+    inputs: type[BaseModel] = NameTextInputs
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        assert isinstance(inputs, NameTextInputs)
+        ctx.log.info(inputs.text)
+        return SkillResult(outputs=[], message="logged")
+
+
+FAKE_RUNNER_SKILLS: tuple[Skill, ...] = (
+    WriteFileSkill(),
+    FailSkill(),
+    SleepSkill(),
+    NiceProbeSkill(),
+    EscapeSkill(),
+    KBWriteSkill(),
+    ExitSkill(),
+    DestructiveSkill(),
+    LogSkill(),
+)
+
+
+def fake_skill_registry() -> SkillRegistry:
+    """A real registry: module ``fake`` enabled with the fake skills, module ``off`` disabled."""
+    return SkillRegistry(
+        LoadReport(
+            modules=(
+                ModuleReport(
+                    "fake", "0.1.0", "enabled", (), FAKE_RUNNER_SKILLS, FakeModuleSettings()
+                ),
+                ModuleReport(
+                    "off", "0.1.0", "disabled", (), (OffModuleSkill(),), FakeModuleSettings()
+                ),
+            )
+        )
+    )
+
+
+def fake_step(skill: Skill, risk: Risk | None = None, **inputs: object) -> Step:
+    """A plan step for ``skill``, copying its risk unless ``risk`` is given."""
+    return Step(
+        skill=skill.name,
+        inputs=dict(inputs),
+        outputs=[],
+        commands=[],
+        risk=skill.risk if risk is None else risk,
+    )
+
+
+class FakeRunLog:
+    """In-memory ``RunLog``: one entry per call, in order."""
+
+    def __init__(self, ctx: RunContext) -> None:
+        self.path = f"Agent/Logs/{ctx.run_id}.md"
+        self.entries: list[str] = []
+        self.result: RunResult | None = None
+
+    def begin(self, plan: Plan, ctx: RunContext) -> None:
+        self.entries.append(f"begin {ctx.run_id}")
+
+    def step(self, index: int, step: Step) -> None:
+        self.entries.append(f"step {index + 1} {step.skill}")
+
+    def line(self, text: str) -> None:
+        self.entries.append(text)
+
+    def finish(self, result: RunResult) -> None:
+        self.result = result
+        self.entries.append(f"finish {result.status}")
+
+    def text(self) -> str:
+        return "\n".join(self.entries)
+
+
+class FakeRunLogs:
+    """``run_log_factory`` that keeps every ``FakeRunLog`` it made."""
+
+    def __init__(self) -> None:
+        self.logs: list[FakeRunLog] = []
+
+    def __call__(self, ctx: RunContext) -> FakeRunLog:
+        log = FakeRunLog(ctx)
+        self.logs.append(log)
+        return log
 
 
 class FakeNotifier:
