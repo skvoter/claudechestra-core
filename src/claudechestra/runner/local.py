@@ -127,6 +127,10 @@ class LocalRunner:
         """Vault-relative KB paths written by skills in runs so far, sorted, for committing."""
         return sorted(self._touched)
 
+    def reset_touched(self) -> None:
+        """Forget the KB paths reported so far (after they were committed)."""
+        self._touched.clear()
+
     def run(self, plan: Plan, ctx: RunContext) -> RunResult:
         if not self._lock.acquire(blocking=False):
             raise RunnerBusyError("another run is in progress")
