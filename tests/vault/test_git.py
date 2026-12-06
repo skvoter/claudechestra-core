@@ -99,6 +99,63 @@ def test_kb_prefix_allowed_when_configured(vaults: Vaults) -> None:
     assert git(vaults.mac, "status", "--porcelain") == ""
 
 
+def test_commit_kb_paths_commits_module_kb_note(vaults: Vaults) -> None:
+    write(vaults.mac, "Agent/Tasks/x.md", "task\n")
+    write(vaults.mac, "KB/audio/a.md", "# Note\n")
+
+    assert VaultSync(vaults.mac).commit(
+        ["Agent/Tasks/x.md"], "agent: x", kb_paths=["KB/audio/a.md"]
+    )
+
+    files = git(vaults.mac, "log", "-1", "--name-only", "--format=").splitlines()
+    assert sorted(files) == ["Agent/Tasks/x.md", "KB/audio/a.md"]
+    assert git(vaults.mac, "log", "-1", "--format=%an") == "agent"
+
+
+def test_commit_kb_paths_only_returns_true(vaults: Vaults) -> None:
+    write(vaults.mac, "KB/audio/sub/a.md", "# Note\n")
+
+    assert VaultSync(vaults.mac).commit([], "agent: kb", kb_paths=["KB/audio/sub/a.md"]) is True
+    assert git(vaults.mac, "status", "--porcelain") == ""
+
+
+def test_commit_kb_path_in_paths_refused(vaults: Vaults) -> None:
+    write(vaults.mac, "KB/audio/a.md", "# Note\n")
+    before = head(vaults.mac)
+
+    with pytest.raises(SyncSafetyError):
+        VaultSync(vaults.mac).commit(["KB/audio/a.md"], "sneaky")
+
+    assert head(vaults.mac) == before
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "KB/notes.md",
+        "KB/audio/x.txt",
+        "KB/audio/",
+        "Agent/Tasks/x.md",
+        "KB/../README.md",
+        "KB/audio/../../README.md",
+        "/KB/audio/b.md",
+        "KBx/audio/b.md",
+        "",
+    ],
+)
+def test_commit_bad_kb_paths_refused(vaults: Vaults, path: str) -> None:
+    write(vaults.mac, "Agent/Tasks/x.md", "task\n")
+    write(vaults.mac, "KB/notes.md", "changed by agent\n")
+    write(vaults.mac, "KB/audio/x.txt", "text\n")
+    before = head(vaults.mac)
+
+    with pytest.raises(SyncSafetyError):
+        VaultSync(vaults.mac).commit(["Agent/Tasks/x.md"], "sneaky", kb_paths=[path])
+
+    assert head(vaults.mac) == before
+    assert git(vaults.mac, "diff", "--cached", "--name-only") == ""
+
+
 def test_commit_author_is_agent(vaults: Vaults) -> None:
     write(vaults.mac, "Agent/Tasks/x.md", "task\n")
 

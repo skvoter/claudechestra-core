@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
+from claudechestra.vault.kb import KB_DIR
+
 DEFAULT_TIMEOUT_S = 60.0
 
 GitRun = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
@@ -77,16 +79,20 @@ class VaultSync:
         conflict = self.abort_stale_rebase()
         return SyncResult(ok=False, conflict=conflict, error=_tail(proc))
 
-    def commit(self, paths: Sequence[str], message: str) -> bool:
-        """Commit exactly `paths` as the agent. Returns False if none of them changed.
+    def commit(self, paths: Sequence[str], message: str, *, kb_paths: Sequence[str] = ()) -> bool:
+        """Commit exactly `paths` and `kb_paths` as the agent. False if none of them changed.
 
+        `paths` must be under `allowed_prefixes`. `kb_paths` are KB notes skills wrote and
+        must be `KB/<module id>/...md`; only through this argument may a KB path be committed.
         Paths that are neither on disk nor tracked have nothing to stage and are skipped
         (e.g. an owner's uncommitted inbox note the store moved); every path is still
-        checked against `allowed_prefixes` first.
+        checked first, and one bad path refuses the whole commit.
         """
         for path in paths:
             self._check_path(path)
-        paths = self._stageable(paths)
+        for path in kb_paths:
+            self._check_kb_path(path)
+        paths = self._stageable([*paths, *kb_paths])
         if not paths:
             return False
         self._checked(["add", "-A", "--", *paths])
@@ -141,6 +147,12 @@ class VaultSync:
         self._check_shape(path)
         if not path.startswith(self._allowed):
             raise SyncSafetyError(f"agent may not commit {path!r}; allowed: {self._allowed}")
+
+    def _check_kb_path(self, path: str) -> None:
+        self._check_shape(path)
+        parts = path.split("/")
+        if parts[0] != KB_DIR or len(parts) < 3 or not path.endswith(".md"):
+            raise SyncSafetyError(f"KB commit must be {KB_DIR}/<module id>/...md: {path!r}")
 
     @staticmethod
     def _check_shape(path: str) -> None:
