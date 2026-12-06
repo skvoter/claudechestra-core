@@ -3,8 +3,8 @@
 The public core of Claudechestra: a Python library plus a daemon and CLI that runs a
 plan → approve → execute loop over markdown task notes. You write a task as a note, the core
 proposes a plan, you approve it, and the core runs the approved steps through installed modules
-with safety limits it enforces itself. Early development: only the project tooling and
-`claudechestra --version` exist so far.
+with safety limits it enforces itself. Early development: the daemon is not wired up yet;
+the CLI has `claudechestra --version` and `claudechestra doctor`.
 
 The design specs are not in this repository; for now they live in the owner's workspace.
 
@@ -36,6 +36,28 @@ Secrets never go in `config.toml`: keys that look like secrets (`*api_key*`, `*t
 uv run keyring set claudechestra anthropic_api_key
 security add-generic-password -s claudechestra -a anthropic_api_key -w
 ```
+
+## Troubleshooting: `claudechestra doctor`
+
+Run `claudechestra doctor` after installing and whenever something fails. It only reads:
+it fixes nothing, does not contact the vault's remote, and never prints secret values.
+It checks:
+
+- `git` is on `PATH`;
+- the config file exists and validates;
+- the Anthropic API key is in the Keychain (see Secrets);
+- the vault: the folder exists, is the root of a git repo, has a remote and an upstream
+  branch, has `Agent/Inbox`, `Agent/Tasks` and `Agent/Logs`; a rebase in progress or
+  `Agent/STOP.md` (the kill switch) is a warning;
+- no `allowed_inputs` folder is, contains or sits inside the vault;
+- the output root and `allowed_inputs` folders exist (warning if not);
+- installed modules: enabled, not enabled, disabled by a missing system tool (e.g.
+  `ffmpeg`), or invalid; and modules listed in `enabled_modules` that are not installed.
+
+Each check prints one line, `✓` ok, `!` warning or `✗` failure, with a hint below
+anything that is not ok. The exit code is 1 if any check failed, 0 otherwise.
+`claudechestra doctor --json` prints the same results as a JSON list of
+`{name, status, detail, hint}` objects, with `status` one of `ok`, `warn`, `fail`.
 
 ## Development
 

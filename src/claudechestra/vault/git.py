@@ -119,12 +119,12 @@ class VaultSync:
 
     def abort_stale_rebase(self) -> bool:
         """Abort a rebase left in progress (e.g. by a crash). True if one was aborted."""
-        if not self._rebase_in_progress():
+        if not self.rebase_in_progress():
             return False
         self._checked(["rebase", "--abort"])
         return True
 
-    def _rebase_in_progress(self) -> bool:
+    def rebase_in_progress(self) -> bool:
         proc = self._checked(
             ["rev-parse", "--git-path", "rebase-merge", "--git-path", "rebase-apply"]
         )
