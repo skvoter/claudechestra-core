@@ -14,6 +14,21 @@ from typing import BinaryIO
 _CREATE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 
 
+def vault_overlaps(read_roots: Sequence[Path], vault: Path) -> list[Path]:
+    """The read roots (as given) that are, are inside, or contain the vault, after resolving.
+
+    The vault is never a read root (skills reach notes only through ``kb``): ``LocalRunner``
+    refuses to start with any, and ``doctor`` reports them.
+    """
+    resolved_vault = Path(vault).resolve()
+    return [
+        root
+        for root in read_roots
+        if (r := Path(root).resolve()).is_relative_to(resolved_vault)
+        or resolved_vault.is_relative_to(r)
+    ]
+
+
 class JailPolicyError(PermissionError):
     """A file operation broke a path-jail rule; the message names the rule."""
 

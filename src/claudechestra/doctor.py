@@ -21,6 +21,7 @@ from claudechestra import __version__
 from claudechestra.config import ConfigError, CoreConfig, default_config_path, load_config
 from claudechestra.modules.loader import LoadReport, Which, discover, load_modules
 from claudechestra.poller import STOP_FILE
+from claudechestra.runner.jail import vault_overlaps
 from claudechestra.secrets import ANTHROPIC_API_KEY, KeyringSecretStore, SecretStore
 from claudechestra.vault.git import GitError, GitRun, VaultSync, run_git
 
@@ -213,12 +214,7 @@ def _check_layout(vault: Path) -> CheckResult:
 
 def check_read_roots(config: CoreConfig) -> CheckResult:
     """The vault must never be readable through `allowed_inputs` (skills use `kb`)."""
-    vault = config.vault.resolve()
-    overlapping = [
-        root
-        for root in config.allowed_inputs
-        if (r := root.resolve()) == vault or r.is_relative_to(vault) or vault.is_relative_to(r)
-    ]
+    overlapping = vault_overlaps(config.allowed_inputs, config.vault)
     if overlapping:
         return CheckResult(
             "read roots",

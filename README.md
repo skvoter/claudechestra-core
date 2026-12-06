@@ -3,8 +3,8 @@
 The public core of Claudechestra: a Python library plus a daemon and CLI that runs a
 plan → approve → execute loop over markdown task notes. You write a task as a note, the core
 proposes a plan, you approve it, and the core runs the approved steps through installed modules
-with safety limits it enforces itself. Early development: the daemon is not wired up yet;
-the CLI has `claudechestra --version` and `claudechestra doctor`.
+with safety limits it enforces itself. Early development: the CLI has `claudechestra run`
+(the daemon), `claudechestra doctor` and `claudechestra --version`.
 
 The design specs are not in this repository; for now they live in the owner's workspace.
 
@@ -59,6 +59,24 @@ anything that is not ok. The exit code is 1 if any check failed, 0 otherwise.
 `claudechestra doctor --json` prints the same results as a JSON list of
 `{name, status, detail, hint}` objects, with `status` one of `ok`, `warn`, `fail`.
 
+## Running: `claudechestra run`
+
+`claudechestra run` (or `make run`) starts the daemon in the foreground: it aborts a rebase a
+crash left in the vault, then pulls, plans, runs approved tasks, commits and pushes once every
+`poll_interval_s`, until SIGTERM or Ctrl-C (the current cycle finishes first).
+
+- `claudechestra run --once` runs a single cycle and exits (`make run ARGS=--once`).
+- `--config PATH` uses another config file; `claudechestra doctor --config PATH` checks it.
+- It refuses to start, with exit code 1, if the config is invalid, the API key is not in the
+  Keychain, or an `allowed_inputs` folder overlaps the vault.
+- Logs go to `~/Library/Logs/claudechestra/core.log` (rotated, 5 × 1 MB), and to the terminal
+  when run in one. Secrets are never logged.
+- A task left `running` by a crash is marked `failed` ("Run interrupted") on the next start;
+  it is never re-run on its own.
+
+To run it in the background at login, install the launchd user agent: see
+[deploy/README.md](deploy/README.md).
+
 ## Development
 
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.
@@ -78,6 +96,7 @@ make check     # lint + typecheck + test
 | `make format` | `ruff format` + `ruff check --fix` |
 | `make typecheck` | `mypy` (strict) |
 | `make check` | `lint` + `typecheck` + `test` |
+| `make run` | Run the daemon in the foreground (`ARGS=--once` for one cycle) |
 | `make clean` | Remove caches and build artifacts |
 
 ## Licence

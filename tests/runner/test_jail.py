@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from claudechestra.interfaces import Files
-from claudechestra.runner.jail import JailedFiles, JailPolicyError, PathJail
+from claudechestra.runner.jail import JailedFiles, JailPolicyError, PathJail, vault_overlaps
 
 
 @dataclass
@@ -343,3 +343,46 @@ def test_missing_read_root_grants_nothing(env: Env, tmp_path: Path) -> None:
         jail.check_read(env.song)
     # Lexically inside a missing root is allowed; reading it just finds nothing.
     assert jail.check_read(tmp_path / "Movies" / "clip.mov") == (tmp_path / "Movies" / "clip.mov")
+
+
+# --- vault_overlaps: shared by LocalRunner and doctor ------------------------------------
+
+
+@pytest.fixture
+def vault(tmp_path: Path) -> Path:
+    path = tmp_path / "home" / "vault"
+    path.mkdir(parents=True)
+    return path
+
+
+def test_vault_overlaps_equal(vault: Path) -> None:
+    assert vault_overlaps([vault], vault) == [vault]
+
+
+def test_vault_overlaps_root_inside_vault(vault: Path) -> None:
+    inside = vault / "KB"
+    assert vault_overlaps([inside], vault) == [inside]
+
+
+def test_vault_overlaps_root_contains_vault(vault: Path) -> None:
+    home = vault.parent
+    assert vault_overlaps([home], vault) == [home]
+
+
+def test_vault_overlaps_sibling_with_shared_prefix_is_apart(vault: Path) -> None:
+    sibling = vault.parent / "vault2"
+    sibling.mkdir()
+    assert vault_overlaps([sibling], vault) == []
+
+
+def test_vault_overlaps_symlink_to_vault(vault: Path, tmp_path: Path) -> None:
+    link = tmp_path / "link"
+    link.symlink_to(vault)
+    assert vault_overlaps([link], vault) == [link]
+
+
+def test_vault_overlaps_keeps_only_overlapping_roots_in_order(vault: Path, tmp_path: Path) -> None:
+    music = tmp_path / "Music"
+    inside = vault / "x"
+    assert vault_overlaps([music, vault, inside], vault) == [vault, inside]
+    assert vault_overlaps([music], vault) == []
