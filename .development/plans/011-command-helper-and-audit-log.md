@@ -174,3 +174,12 @@ No new dependencies. Tests use `echo`, `false`, `sleep`, `seq`, `printenv`, `pwd
 2. Denylist scope: the task's list plus shells, `env`, `xargs` and `osascript`? Should `rsync` with remote targets (`host:path`) be refused as a "network upload" in the MVP, or left to the module (rsync is a planned tool)?
 3. Undeclared `Path` args refused (decision 7): strict enough, or should every arg that looks like an absolute path (`str` starting with `/`) also have to be declared?
 4. Should the tool search `PATH` be configurable (for example adding `/opt/homebrew/bin`), or left to the launchd plist in 017?
+
+## Review decisions (owner, approved)
+
+1. `RunLog.command(record)` and a picklable `CommandRecord` in `models.py`, as planned.
+2. Denylist accepted as proposed (task list plus `sh bash zsh dash ksh fish csh tcsh env xargs osascript`). Addition: `rsync` is refused when any argument is a remote target (`host:path`, `user@host:path`, `rsync://...`); uploads are out of the MVP. Test: `test_rsync_remote_target_refused` (local-to-local rsync args pass the check).
+3. Addition: a plain `str` argument starting with `/` or `~` is refused unless it is declared in `reads`/`writes` (and so jail-checked), in addition to undeclared `Path` arguments. Declared strings are compared by their resolved path (`~` expanded). Tests: a declared path string is allowed; undeclared `/...` and `~/...` strings are refused.
+4. No configurable tool search path. Task 017's launchd plist sets `PATH` to include `/opt/homebrew/bin`; mentioned in the PR.
+
+All `[Guess]` items above are accepted.
