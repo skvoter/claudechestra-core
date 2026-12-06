@@ -23,7 +23,7 @@ Work happens in the worktree `/private/tmp/claude-501/s/651349712021/scratchpad/
    ```python
    class RunLog(Protocol):
        @property
-       def path(self) -> str: ...            # vault-relative, e.g. "Agent/Logs/<run_id>.md"
+       def path(self) -> str: ...  # vault-relative, e.g. "Agent/Logs/<run_id>.md"
        def begin(self, plan: Plan, ctx: RunContext) -> None: ...
        def step(self, index: int, step: Step) -> None: ...
        def line(self, text: str) -> None: ...  # skill log lines, errors, notes
@@ -145,3 +145,9 @@ All [Guess] items above are accepted, including `read_roots` instead of `jail_fa
 3. **Vault check location**: is the runner constructor the right place to check that the vault is not a read root? A `CoreConfig` validator would also report it at `doctor`/startup. Both could be done, but the config change is outside this task.
 4. **`RunLog` and `SkillLookup`**: `interfaces.py` (proposed) or `runner/`?
 5. **Step risk vs skill risk**: if a step claims `read` but its skill is `write`, should that be refused as a plan mismatch? The proposal refuses only `destructive` (on either), as the task says.
+
+## Implementation notes
+
+- `build_step_context` was not needed: `_execute` constructs `StepContext` directly (KISS).
+- `LocalRunner` types `kb` as `TrackedKnowledgeBase` (a `KnowledgeBase` with `touched_paths()`, satisfied by `MarkdownKnowledgeBase`), defined in `runner/local.py`, so the child can report KB writes.
+- Messages from the child are small frozen dataclasses (`StepStarted`, `LogLine`, `StepDone`, `StepFailed`, `Finished`) instead of tagged tuples, so mypy checks them.
