@@ -281,6 +281,17 @@ def test_abort_stale_rebase(vaults: Vaults) -> None:
     assert sync.abort_stale_rebase() is False
 
 
+def test_rebase_in_progress_is_public(vaults: Vaults) -> None:
+    sync = VaultSync(vaults.mac)
+    assert sync.rebase_in_progress() is False
+    owner_commit(vaults.phone, "Agent/Tasks/t.md", "phone\n")
+    git(vaults.phone, "push", "-q")
+    owner_commit(vaults.mac, "Agent/Tasks/t.md", "mac\n")
+    git(vaults.mac, "pull", "--rebase", "-q", check=False)
+
+    assert sync.rebase_in_progress() is True
+
+
 # --- never force-push -------------------------------------------------------
 
 
