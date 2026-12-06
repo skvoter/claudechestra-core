@@ -1,7 +1,9 @@
 """Task notes as markdown files in the vault's ``Agent/`` folder (the Phase 1 task store).
 
 File I/O only: parsing and editing note text live in ``claudechestra.vault.note``. The store
-records every vault-relative path it changes so the poller can commit exactly those.
+records every vault-relative path it changes so the poller can commit exactly those. It stays
+git-unaware: an injected ``is_committed`` predicate (``VaultSync.is_committed``) decides which
+inbox notes are committed and may be picked up; an uncommitted one waits in the Inbox.
 """
 
 import logging
@@ -45,21 +47,32 @@ class SkippedNote:
 class MarkdownTaskStore:
     """``TaskSource`` and ``TaskStore`` over the ``Agent/`` Inbox, Tasks and Archive folders."""
 
-    def __init__(self, vault: Path, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        vault: Path,
+        clock: Callable[[], datetime],
+        *,
+        is_committed: Callable[[str], bool],
+    ) -> None:
         self._vault = vault
         self._clock = clock
+        self._is_committed = is_committed
         self._touched: dict[str, None] = {}
         self._skipped: list[SkippedNote] = []
 
     # --- TaskSource ------------------------------------------------------------------------
 
     def poll(self) -> list[Task]:
-        """Pick up new inbox notes, then return tasks whose status needs agent action."""
+        """Pick up new, committed inbox notes, then return tasks that need agent action."""
         self._skipped = []
         for rel in self._notes(INBOX):
             task = self._parse(rel)
-            if task is not None and task.status is TaskStatus.NEW:
+            if task is None or task.status is not TaskStatus.NEW:
+                continue
+            if self._is_committed(rel):
                 self._move(rel, TASKS)
+            else:
+                log.debug("inbox note %s waits until the owner commits it", rel)
         tasks = (self._parse(rel) for rel in self._notes(TASKS))
         return [t for t in tasks if t is not None and t.status in _ACTIONABLE]
 

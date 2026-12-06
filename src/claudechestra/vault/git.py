@@ -78,9 +78,15 @@ class VaultSync:
         return SyncResult(ok=False, conflict=conflict, error=_tail(proc))
 
     def commit(self, paths: Sequence[str], message: str) -> bool:
-        """Commit exactly `paths` as the agent. Returns False if none of them changed."""
+        """Commit exactly `paths` as the agent. Returns False if none of them changed.
+
+        Paths that are neither on disk nor tracked have nothing to stage and are skipped
+        (e.g. an owner's uncommitted inbox note the store moved); every path is still
+        checked against `allowed_prefixes` first.
+        """
         for path in paths:
             self._check_path(path)
+        paths = self._stageable(paths)
         if not paths:
             return False
         self._checked(["add", "-A", "--", *paths])
@@ -90,6 +96,16 @@ class VaultSync:
         identity = ["-c", f"user.name={name}", "-c", f"user.email={email}"]
         self._checked([*identity, "commit", "-q", "-m", message, "--", *paths])
         return True
+
+    def is_committed(self, path: str) -> bool:
+        """True when `path` is tracked and has no uncommitted changes, staged or not.
+
+        Read-only, so any vault path is allowed; `..` and absolute paths are refused.
+        """
+        self._check_shape(path)
+        if self._run(["ls-files", "--error-unmatch", "--", path]).returncode != 0:
+            return False
+        return self._checked(["status", "--porcelain", "--", path]).stdout == ""
 
     def push(self) -> SyncResult:
         """Plain `git push`. If the remote moved, report it; the next cycle pulls first."""
@@ -114,14 +130,22 @@ class VaultSync:
         )
         return any((self._repo / p).exists() for p in proc.stdout.split())
 
+    def _stageable(self, paths: Sequence[str]) -> list[str]:
+        """Drop paths that are neither on disk nor tracked."""
+        if not paths:
+            return []
+        tracked = set(self._checked(["ls-files", "-z", "--", *paths]).stdout.split("\0"))
+        return [p for p in paths if p in tracked or os.path.lexists(self._repo / p)]
+
     def _check_path(self, path: str) -> None:
-        parts = path.split("/")
-        if (
-            path.startswith("/")
-            or any(part in ("", ".", "..") for part in parts)
-            or not path.startswith(self._allowed)
-        ):
+        self._check_shape(path)
+        if not path.startswith(self._allowed):
             raise SyncSafetyError(f"agent may not commit {path!r}; allowed: {self._allowed}")
+
+    @staticmethod
+    def _check_shape(path: str) -> None:
+        if path.startswith("/") or any(part in ("", ".", "..") for part in path.split("/")):
+            raise SyncSafetyError(f"path must be vault-relative without '..': {path!r}")
 
     def _checked(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         proc = self._run(args)

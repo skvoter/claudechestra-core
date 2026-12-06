@@ -160,9 +160,98 @@ def test_allowed_prefixes_must_be_folders(vaults: Vaults, prefixes: tuple[str, .
         VaultSync(vaults.mac, allowed_prefixes=prefixes)
 
 
-def test_commit_unknown_path_raises_git_error(vaults: Vaults) -> None:
+def test_commit_only_gone_untracked_paths_returns_false(vaults: Vaults) -> None:
+    before = head(vaults.mac)
+
+    assert VaultSync(vaults.mac).commit(["Agent/Tasks/missing.md"], "nope") is False
+    assert head(vaults.mac) == before
+
+
+def test_commit_git_failure_raises_git_error(tmp_path: Path) -> None:
+    not_a_repo = tmp_path / "plain"
+    not_a_repo.mkdir()
+
     with pytest.raises(GitError):
-        VaultSync(vaults.mac).commit(["Agent/Tasks/missing.md"], "nope")
+        VaultSync(not_a_repo).commit(["Agent/Tasks/x.md"], "nope")
+
+
+def test_commit_skips_untracked_moved_inbox_note(vaults: Vaults) -> None:
+    """The owner's uncommitted inbox note was moved on disk: only the new path is staged."""
+    write(vaults.mac, "Agent/Inbox/a.md", "task\n")
+    (vaults.mac / "Agent/Tasks").mkdir(parents=True, exist_ok=True)
+    (vaults.mac / "Agent/Inbox/a.md").rename(vaults.mac / "Agent/Tasks/a.md")
+
+    sync = VaultSync(vaults.mac)
+    assert sync.commit(["Agent/Inbox/a.md", "Agent/Tasks/a.md"], "pick up") is True
+
+    assert git(vaults.mac, "log", "-1", "--name-only", "--format=") == "Agent/Tasks/a.md"
+
+
+def test_commit_tracked_deletion_kept_beside_gone_untracked_path(vaults: Vaults) -> None:
+    (vaults.mac / "Agent/Tasks/.gitkeep").unlink()
+
+    sync = VaultSync(vaults.mac)
+    assert sync.commit(["Agent/Inbox/gone.md", "Agent/Tasks/.gitkeep"], "remove") is True
+
+    assert git(vaults.mac, "log", "-1", "--name-only", "--format=") == "Agent/Tasks/.gitkeep"
+    assert git(vaults.mac, "ls-files", "Agent") == ""
+
+
+def test_commit_gone_untracked_outside_prefix_still_refused(vaults: Vaults) -> None:
+    before = head(vaults.mac)
+
+    with pytest.raises(SyncSafetyError):
+        VaultSync(vaults.mac).commit(["Agent/x.md", "Other/gone.md"], "nope")
+    assert head(vaults.mac) == before
+
+
+# --- is_committed -----------------------------------------------------------
+
+
+def test_is_committed_false_for_untracked(vaults: Vaults) -> None:
+    write(vaults.mac, "Agent/Inbox/a.md", "task\n")
+
+    assert VaultSync(vaults.mac).is_committed("Agent/Inbox/a.md") is False
+
+
+def test_is_committed_false_for_unstaged_edit(vaults: Vaults) -> None:
+    write(vaults.mac, "Agent/Tasks/.gitkeep", "edited\n")
+
+    assert VaultSync(vaults.mac).is_committed("Agent/Tasks/.gitkeep") is False
+
+
+def test_is_committed_false_for_staged_edit(vaults: Vaults) -> None:
+    write(vaults.mac, "Agent/Tasks/.gitkeep", "edited\n")
+    git(vaults.mac, "add", "--", "Agent/Tasks/.gitkeep")
+
+    assert VaultSync(vaults.mac).is_committed("Agent/Tasks/.gitkeep") is False
+
+
+def test_is_committed_false_for_staged_new_file(vaults: Vaults) -> None:
+    write(vaults.mac, "Agent/Inbox/a.md", "task\n")
+    git(vaults.mac, "add", "--", "Agent/Inbox/a.md")
+
+    assert VaultSync(vaults.mac).is_committed("Agent/Inbox/a.md") is False
+
+
+def test_is_committed_false_for_missing_path(vaults: Vaults) -> None:
+    assert VaultSync(vaults.mac).is_committed("Agent/Inbox/missing.md") is False
+
+
+def test_is_committed_true_for_clean_tracked(vaults: Vaults) -> None:
+    owner_commit(vaults.mac, "Agent/Inbox/a.md", "task\n")
+
+    assert VaultSync(vaults.mac).is_committed("Agent/Inbox/a.md") is True
+
+
+def test_is_committed_allows_paths_outside_prefixes(vaults: Vaults) -> None:
+    assert VaultSync(vaults.mac).is_committed("README.md") is True
+
+
+@pytest.mark.parametrize("path", ["../x", "/etc/passwd", "Agent/../README.md", "Agent//x.md"])
+def test_is_committed_refuses_bad_paths(vaults: Vaults, path: str) -> None:
+    with pytest.raises(SyncSafetyError):
+        VaultSync(vaults.mac).is_committed(path)
 
 
 # --- pull / push ------------------------------------------------------------

@@ -44,6 +44,10 @@ def age(path: Path, days: float, now: datetime = NOW) -> None:
     os.utime(path, (ts, ts))
 
 
+def always_committed(_path: str) -> bool:
+    return True
+
+
 def leftovers(folder: Path) -> list[str]:
     return sorted(p.name for p in folder.iterdir() if p.name.startswith("."))
 
@@ -56,7 +60,7 @@ def vault(tmp_path: Path) -> Path:
 @pytest.fixture
 def store(vault: Path) -> MarkdownTaskStore:
     vault.mkdir()
-    return MarkdownTaskStore(vault, clock=lambda: NOW)
+    return MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=always_committed)
 
 
 # --- poll: inbox pickup --------------------------------------------------------------------
@@ -117,6 +121,54 @@ def test_corrupt_inbox_note_stays_in_inbox(vault: Path, store: MarkdownTaskStore
 
 
 # --- poll: selection -----------------------------------------------------------------------
+
+
+def test_uncommitted_inbox_note_waits(vault: Path) -> None:
+    vault.mkdir()
+    text = note_text("new")
+    put(vault, "Agent/Inbox/a.md", text)
+    put(vault, "Agent/Inbox/b.md", note_text("new"))
+    store = MarkdownTaskStore(
+        vault, clock=lambda: NOW, is_committed=lambda rel: rel != "Agent/Inbox/a.md"
+    )
+
+    tasks = store.poll()
+
+    assert read(vault / "Agent/Inbox/a.md") == text
+    assert not (vault / "Agent/Tasks/a.md").exists()
+    assert [t.id for t in tasks] == ["Agent/Tasks/b.md"]
+    assert store.touched_paths() == ["Agent/Inbox/b.md", "Agent/Tasks/b.md"]
+    assert store.skipped == []
+
+
+def test_waiting_inbox_note_picked_up_once_committed(vault: Path) -> None:
+    vault.mkdir()
+    put(vault, "Agent/Inbox/a.md", note_text("new"))
+    committed: set[str] = set()
+    store = MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=committed.__contains__)
+
+    assert store.poll() == []
+    committed.add("Agent/Inbox/a.md")
+    tasks = store.poll()
+
+    assert [t.id for t in tasks] == ["Agent/Tasks/a.md"]
+    assert not (vault / "Agent/Inbox/a.md").exists()
+
+
+def test_predicate_asked_only_for_new_inbox_notes(vault: Path) -> None:
+    vault.mkdir()
+    put(vault, "Agent/Inbox/approved.md", note_text("approved"))
+    put(vault, "Agent/Inbox/bad.md", "nope\n")
+    put(vault, "Agent/Inbox/new.md", note_text("new"))
+    asked: list[str] = []
+
+    def is_committed(rel: str) -> bool:
+        asked.append(rel)
+        return True
+
+    MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=is_committed).poll()
+
+    assert asked == ["Agent/Inbox/new.md"]
 
 
 def test_poll_returns_actionable_statuses_only(vault: Path, store: MarkdownTaskStore) -> None:
@@ -354,7 +406,9 @@ def test_archive_default_now_comes_from_clock(vault: Path) -> None:
     vault.mkdir()
     path = put(vault, "Agent/Tasks/x.md", note_text("rejected"))
     age(path, 0)
-    store = MarkdownTaskStore(vault, clock=lambda: NOW + timedelta(days=8))
+    store = MarkdownTaskStore(
+        vault, clock=lambda: NOW + timedelta(days=8), is_committed=always_committed
+    )
 
     assert store.archive() == ["Agent/Archive/x.md"]
 
