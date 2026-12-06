@@ -8,7 +8,18 @@ Each check is a small function that takes its dependencies as arguments and retu
 
 Work happens in the worktree `/private/tmp/claude-501/s/651349712021/scratchpad/core-016` on branch `016-doctor-command`, branched from `origin/develop` (004, 006, 007, 013 merged). Other agents work on 010, 014 and 019 at the same time. None of those tasks touches `cli.py` or the vault git adapter's rebase check.
 
-## Decisions this plan proposes (need approval)
+## Review outcome (approved with changes)
+
+The owner approved the plan with these changes; they override the decisions below where they differ:
+
+1. Modules: enabled but missing a system tool → ✗ naming the tool. **Changed:** installed but not listed in `enabled_modules` → ✓ with `(not enabled)` in the detail. Invalid → ✗; enabled but not installed → ✗; no modules at all → !.
+2. **Changed:** a rebase in progress → ! (warning), hint says the daemon aborts stale rebases on startup.
+3. No `--config` option yet (wait for 017).
+4. Requiring an upstream branch, not just a remote, is accepted.
+5. **New check** `read roots`: ✗ when any `allowed_inputs` entry (paths resolved) equals the vault, is inside it, or contains it; task 010's `LocalRunner` refuses to start in that case. One test per overlap case, plus a no-overlap ok case. Runs after the config check, needs no git.
+6. `ctx.obj` / `DoctorDeps` injection, the `VaultSync.rebase_in_progress()` rename (kept minimal: 019 edits `vault/git.py` too) and the other [Guess]es are accepted.
+
+## Decisions this plan proposed
 
 1. **`CheckResult` has a status, not a bool.** The task sketches `CheckResult(name, ok, detail, hint)`, but it also asks for warnings (STOP.md, missing folders). So:
    ```python
