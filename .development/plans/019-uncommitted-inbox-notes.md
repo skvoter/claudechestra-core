@@ -1,5 +1,13 @@
 # Plan 019 — Leave uncommitted inbox notes alone
 
+## Decisions (owner review)
+
+1. `Agent/Tasks/` notes with uncommitted owner edits stay out of scope. The PR lists this as a known open item.
+2. Replace `test_commit_unknown_path_raises_git_error` as described, and keep the `GitError` branch covered.
+3. One `git ls-files -z` call for all paths in `commit` is fine.
+
+All [Guess]es are accepted.
+
 ## Summary
 
 An inbox note the owner creates on the Mac but has not committed yet breaks the cycle today: `MarkdownTaskStore.poll()` moves it and reports both paths as touched, then `VaultSync.commit()` runs `git add -A -- Agent/Inbox/<name>.md` on a path that is neither on disk nor tracked, git exits 128 and `commit` raises `GitError` on every cycle. Had the commit gone through, the agent would have committed the owner's note under its own name, which `specs/task-lifecycle.md` (Git sync) forbids.
