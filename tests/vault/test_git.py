@@ -150,6 +150,16 @@ def test_commit_nothing_changed_returns_false(vaults: Vaults) -> None:
     assert head(vaults.mac) == before
 
 
+def test_commit_no_paths_returns_false(vaults: Vaults) -> None:
+    assert VaultSync(vaults.mac).commit([], "noop") is False
+
+
+@pytest.mark.parametrize("prefixes", [(), ("Agent",), ("Agent/", "")])
+def test_allowed_prefixes_must_be_folders(vaults: Vaults, prefixes: tuple[str, ...]) -> None:
+    with pytest.raises(ValueError, match="allowed_prefixes"):
+        VaultSync(vaults.mac, allowed_prefixes=prefixes)
+
+
 def test_commit_unknown_path_raises_git_error(vaults: Vaults) -> None:
     with pytest.raises(GitError):
         VaultSync(vaults.mac).commit(["Agent/Tasks/missing.md"], "nope")
