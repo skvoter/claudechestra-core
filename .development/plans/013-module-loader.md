@@ -115,9 +115,11 @@ All tests use real `EntryPoint` objects and real packages on `sys.path`, with no
 - **Parallel tasks**: 010 (runner) expects to resolve skills "from the registry (tests pass a dict)", and 012 takes a `skills_provider`. `SkillRegistry.get`/`enabled_skills` should fit both; wiring is task 017. `interfaces.py` may also be edited by 007-012, but the `ModuleRef` addition is self-contained, so conflicts should be trivial.
 - **Version source**: `core_version` is passed in (the caller uses `claudechestra.__version__`), so tests don't depend on the installed version.
 
-## Open questions for the reviewer
+## Review decisions (owner, approved)
 
-1. **Where module repos keep `claudechestra.toml`.** The task recommends repo root plus hatch `force-include` into the package. Caveat: `force-include` only applies when building a wheel. With `uv sync` the module is installed editable, the package dir is used directly, and a root-level manifest is **not** visible to `importlib.resources`. This would break local development of every module. **Recommendation:** the manifest lives *inside* the package (`src/claudechestra_<domain>/claudechestra.toml`), which works for wheels and editable installs with no build config. Alternative: keep it at the root and maintain a copy or symlink in the package. The loader code is the same either way. Only `module-contract.md` and the template differ.
-2. OK to define `ModuleRef` in `interfaces.py` (re-exported as `claudechestra.ModuleRef`) rather than in `modules/loader.py`?
-3. OK to build invalid fake-module variants in `tmp_path` instead of static `tests/fake_module_bad_*/` dirs?
-4. OK to add the `env` keyword to `load_modules` (deviation from the task signature)?
+1. The manifest lives inside the package: `src/claudechestra_<domain>/claudechestra.toml`. No `force-include` is needed, and editable installs work.
+2. `ModuleRef` is defined in `interfaces.py` and re-exported as `claudechestra.ModuleRef`. Keep the addition small and self-contained (012 also edits `interfaces.py`).
+3. Broken fake modules are generated in `tmp_path` by a helper. There are no static `tests/fake_module_bad_*/` dirs.
+4. The `env` keyword on `load_modules` is accepted.
+5. All [Guess] items above are accepted.
+6. Spec edits are applied to `specs/module-contract.md` and `specs/core.md` with small targeted edits.
