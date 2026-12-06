@@ -142,3 +142,28 @@ class FakeNotifier:
 
     def kinds(self) -> list[EventKind]:
         return [e.kind for e in self.events]
+
+
+# --- Planner: Messages API client ---------------------------------------------------------------
+
+from typing import Any  # noqa: E402
+
+from anthropic.types.beta import BetaMessage  # noqa: E402
+
+
+class FakeMessagesClient:
+    """`MessagesClient` returning queued responses in order and recording each request.
+
+    A queued exception is raised instead of returned.
+    """
+
+    def __init__(self, *responses: BetaMessage | Exception) -> None:
+        self._responses = list(responses)
+        self.requests: list[dict[str, Any]] = []
+
+    def create(self, **request: Any) -> BetaMessage:
+        self.requests.append(request)
+        response = self._responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
