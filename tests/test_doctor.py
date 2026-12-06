@@ -1,9 +1,7 @@
 import json
-import shutil
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
-from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
@@ -24,21 +22,13 @@ from claudechestra.doctor import (
     render_text,
     run_checks,
 )
-from claudechestra.modules.loader import ENTRY_POINT_GROUP, LoadReport, ModuleReport, Which
+from claudechestra.modules.loader import LoadReport, ModuleReport
 from claudechestra.secrets import ANTHROPIC_API_KEY
 from tests.fakes import FakeSecretStore
-from tests.gitrepo import Vaults, git, owner_commit
+from tests.gitrepo import GIT, Vaults, git, needs_git, owner_commit
+from tests.rundeps import FAKE, which_from, write_config
 
-FAKE = EntryPoint(name="fake", value="tests.fake_module:module", group=ENTRY_POINT_GROUP)
 KEY = "sk-ant-very-secret-value"
-GIT = shutil.which("git")
-
-needs_git = pytest.mark.skipif(GIT is None, reason="git not installed")
-
-
-def which_from(found: Mapping[str, str]) -> Which:
-    """A `shutil.which` stand-in that finds exactly the given tools."""
-    return dict(found).get
 
 
 class BrokenSecretStore:
@@ -53,21 +43,6 @@ def statuses(results: list[CheckResult]) -> dict[str, str]:
 def add_layout(vault: Path) -> None:
     for name in ("Inbox", "Tasks", "Logs"):
         (vault / "Agent" / name).mkdir(parents=True, exist_ok=True)
-
-
-def write_config(tmp_path: Path, vault: Path, *, enabled: str = '["fake"]') -> Path:
-    inputs = tmp_path / "Music"
-    output = tmp_path / "AgentOutput"
-    inputs.mkdir(exist_ok=True)
-    output.mkdir(exist_ok=True)
-    path = tmp_path / "config.toml"
-    path.write_text(
-        f'vault = "{vault}"\n'
-        f'output_root = "{output}"\n'
-        f'allowed_inputs = ["{inputs}"]\n'
-        f"enabled_modules = {enabled}\n"
-    )
-    return path
 
 
 def healthy_deps(tmp_path: Path, vaults: Vaults) -> DoctorDeps:

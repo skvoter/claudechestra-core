@@ -1,9 +1,7 @@
 import json
-import logging
 import os
 import signal
 import threading
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,10 +13,10 @@ from claudechestra.cli import app
 from claudechestra.config import default_config_path
 from claudechestra.daemon import LOG_FILE, RunDeps
 from tests.fakes import FakeSecretStore
-from tests.gitrepo import Vaults, git, owner_commit
-from tests.test_daemon import KEY as DAEMON_KEY
-from tests.test_daemon import NOTE, make_deps
-from tests.test_doctor import KEY, healthy_deps, needs_git, write_config
+from tests.gitrepo import Vaults, git, needs_git, owner_commit
+from tests.rundeps import KEY as DAEMON_KEY
+from tests.rundeps import NOTE, make_deps, write_config
+from tests.test_doctor import KEY, healthy_deps
 
 runner = CliRunner()
 
@@ -83,18 +81,6 @@ def test_doctor_config_option_overrides_the_path(tmp_path: Path, vaults: Vaults)
 
 
 # --- run ---------------------------------------------------------------------------------
-
-
-@pytest.fixture
-def run_logging() -> Iterator[None]:
-    """`run` adds handlers to the `claudechestra` logger; remove them after each test."""
-    logger = logging.getLogger("claudechestra")
-    before = list(logger.handlers)
-    yield
-    for handler in logger.handlers[:]:
-        if handler not in before:
-            logger.removeHandler(handler)
-            handler.close()
 
 
 def run_deps(tmp_path: Path, vaults: Vaults, **kw: object) -> RunDeps:

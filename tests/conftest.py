@@ -1,3 +1,5 @@
+import logging
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -41,3 +43,15 @@ def vaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Vaults:
 def _identify(repo: Path, name: str) -> None:
     git(repo, "config", "user.name", name)
     git(repo, "config", "user.email", f"{name}@example.com")
+
+
+@pytest.fixture
+def run_logging() -> Iterator[None]:
+    """`run` adds handlers to the `claudechestra` logger; remove them after each test."""
+    logger = logging.getLogger("claudechestra")
+    before = list(logger.handlers)
+    yield
+    for handler in logger.handlers[:]:
+        if handler not in before:
+            logger.removeHandler(handler)
+            handler.close()

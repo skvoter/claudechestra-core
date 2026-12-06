@@ -1,0 +1,96 @@
+"""The Phase 1 end-to-end harness: real composition root, git, runner; only the planner is fake.
+
+Builds on the shared ``vaults`` fixture (bare remote + "mac" + "phone") from ``tests/conftest.py``.
+Nothing touches the network, the Keychain, ``~/Library`` or launchd: home, log file and config
+live in ``tmp_path`` and the planner is injected.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+import pytest
+from typer.testing import CliRunner
+
+from claudechestra.cli import app
+from claudechestra.config import load_config
+from claudechestra.daemon import Daemon, RunDeps, build_daemon
+from claudechestra.models import Plan, Step, Task
+from claudechestra.poller import CycleReport
+from tests.fakes import FakeClock, FakePlanner
+from tests.gitrepo import Vaults, git
+from tests.rundeps import FAKE, OPS, make_deps, write_config
+
+Driver = Literal["daemon", "cli"]
+
+
+@dataclass
+class Lifecycle:
+    vaults: Vaults
+    clock: FakeClock
+    planner: FakePlanner
+    deps: RunDeps
+    output_root: Path
+    _daemon: Daemon | None = field(default=None, init=False)
+
+    def daemon(self) -> Daemon:
+        """One long-lived daemon, like the launchd loop."""
+        if self._daemon is None:
+            config = load_config(self.deps.config_path, self.deps.home)
+            self._daemon = build_daemon(config, self.deps)
+        return self._daemon
+
+    def cycle(self, driver: Driver = "daemon") -> CycleReport | None:
+        """One poll cycle, through ``Daemon.run_cycle`` or ``claudechestra run --once``."""
+        if driver == "daemon":
+            return self.daemon().run_cycle()
+        result = CliRunner().invoke(app, ["run", "--once"], obj=self.deps)
+        assert result.exit_code == 0, result.output
+        return None
+
+
+def make_plan(output_root: Path) -> Callable[[Task, str], Plan]:
+    """Plans by title: "Wipe" -> one destructive step; anything else -> echo, then a command."""
+
+    def plan(task: Task, run_id: str) -> Plan:
+        if task.title == "Wipe":
+            steps = [Step(skill="ops.wipe", inputs={}, outputs=[], commands=[], risk="destructive")]
+            return Plan(steps=steps, summary="Wipe everything.", run_id=run_id)
+        steps = [
+            Step(
+                skill="fake.echo",
+                inputs={"text": "hello"},
+                outputs=[str(output_root / run_id / "echo.txt")],
+                commands=[],
+                risk="write",
+            ),
+            Step(
+                skill="ops.say",
+                inputs={"text": "hello"},
+                outputs=[],
+                commands=["echo hello"],
+                risk="read",
+            ),
+        ]
+        return Plan(steps=steps, summary="Echo hello.", run_id=run_id)
+
+    return plan
+
+
+@pytest.fixture
+def e2e(tmp_path: Path, vaults: Vaults, run_logging: None) -> Lifecycle:
+    # A bare repo keeps no reflog by default; turn it on to prove there is no force push.
+    git(vaults.remote, "config", "core.logAllRefUpdates", "true")
+    output_root = tmp_path / "AgentOutput"
+    clock = FakeClock()
+    planner = FakePlanner(make_plan(output_root))
+    config_path = write_config(tmp_path, vaults.mac, enabled='["fake", "ops"]')
+    deps = make_deps(
+        tmp_path,
+        config_path=config_path,
+        entry_points=[FAKE, OPS],
+        clock=clock,
+        planner=planner,
+    )
+    return Lifecycle(vaults, clock, planner, deps, output_root)

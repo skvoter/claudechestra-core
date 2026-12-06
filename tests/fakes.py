@@ -3,6 +3,7 @@
 import os
 import time
 from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -30,6 +31,22 @@ from claudechestra.vault.note import (
     replace_section,
     set_fields,
 )
+
+
+class FakeClock:
+    """A clock that starts at real now and moves only when told to.
+
+    It starts at the real time because the archive compares it with real file mtimes.
+    """
+
+    def __init__(self) -> None:
+        self.now = datetime.now().astimezone()
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, by: timedelta) -> None:
+        self.now += by
 
 
 class FakeSecretStore:

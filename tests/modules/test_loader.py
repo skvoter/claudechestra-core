@@ -21,6 +21,7 @@ from tests.modules.conftest import ModuleFactory, manifest
 
 CORE = "0.1.0.dev0"
 FAKE = EntryPoint(name="fake", value="tests.fake_module:module", group=ENTRY_POINT_GROUP)
+OPS = EntryPoint(name="ops", value="tests.fake_module_ops:module", group=ENTRY_POINT_GROUP)
 
 
 def have_all(tool: str) -> str | None:
@@ -67,6 +68,17 @@ def test_fake_module_loads_enabled(tmp_path: Path) -> None:
     assert [s.name for s in m.skills] == ["fake.echo"]
     assert [s.name for s in SkillRegistry(report).enabled_skills()] == ["fake.echo"]
     assert report.problems == ()
+
+
+def test_ops_fake_module_loads_enabled(tmp_path: Path) -> None:
+    report = load(tmp_path, OPS, enabled=("ops",))
+
+    m = only(report)
+    assert (m.id, m.state, m.problems) == ("ops", "enabled", ())
+    assert [(s.name, s.risk) for s in m.skills] == [
+        ("ops.say", "read"),
+        ("ops.wipe", "destructive"),
+    ]
 
 
 def test_settings_merge_and_validate(tmp_path: Path) -> None:
