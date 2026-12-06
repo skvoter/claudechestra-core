@@ -212,3 +212,12 @@ All poller tests use the `vaults` fixture (real bare remote + mac + phone clones
 2. A `SyncSafetyError` (a source reported a path it must not): propagate (cycle fails loudly until fixed), or drop the offending paths with an ERROR log so other commits still go through? Plan: propagate.
 3. Adding `LocalRunner.reset_touched()` (touches 010 code, 011 in flight there): OK, or should the committer remember what it already committed instead (misses a note rewritten in a later run)?
 4. Should `paused` cycles still push commits left over from before the pause (e.g. after a failed push)? Plan: no, "do nothing else" as the task says.
+
+## Implementation notes
+
+- Small additions beyond the plan, no design change:
+  - `EventKind.PAUSED` / `RESUMED` already existed; the poller notifies each once when the kill switch turns on or off.
+  - `STOP_FILE` moved to `poller.py`; `doctor.py` imports it (one source).
+  - `AgentCommitter.push()` logs a failed push; both `checkpoint()` and the cycle use it.
+  - `AgentCommitter.commit` also catches `subprocess.TimeoutExpired` from git, like `GitError`.
+- Not done: the `tests/gitrepo.py` helper. Only `test_poller.py` needs it, so it lives there.
