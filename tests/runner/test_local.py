@@ -23,6 +23,7 @@ import pytest
 
 from claudechestra.interfaces import RunContext, RunLog, Runner, SkillLookup
 from claudechestra.models import Plan, Risk, Step
+from claudechestra.poller import TouchedPaths
 from claudechestra.runner.local import (
     Finished,
     LocalRunner,
@@ -346,6 +347,18 @@ def test_safety_kb_writes_limited_to_module_folder(env: Env) -> None:
     assert refused.errors[0].startswith("step 1 (fake.kb_write): KBPathError:")
     assert not (env.vault / "KB" / "other" / "b.md").exists()
     assert env.runner.touched_paths() == ["KB/fake/a.md"]
+
+
+def test_reset_touched_forgets_kb_writes(env: Env) -> None:
+    kb_source: TouchedPaths = env.runner  # LocalRunner is a poller commit source
+    env.runner.run(plan(fake_step(KBWriteSkill(), path="fake/a.md")), env.ctx("run-1"))
+    assert kb_source.touched_paths() == ["KB/fake/a.md"]
+
+    kb_source.reset_touched()
+    assert kb_source.touched_paths() == []
+
+    env.runner.run(plan(fake_step(KBWriteSkill(), path="fake/b.md")), env.ctx("run-2"))
+    assert kb_source.touched_paths() == ["KB/fake/b.md"]
 
 
 def test_unpicklable_job_fails_without_running(env: Env) -> None:
