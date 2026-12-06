@@ -323,3 +323,23 @@ def test_case_variant_does_not_escape(ci_env: Env) -> None:
         ci_env.files.read_bytes(other / "x.wav")
     with pytest.raises(JailPolicyError):
         ci_env.files.read_bytes(ci_env.outside.parent / "OUTSIDE" / "secret.txt")
+
+
+def test_move_other_os_error_propagates(env: Env) -> None:
+    def denied_link(src: Path, dst: Path) -> None:
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+
+    files = JailedFiles(env.jail, link=denied_link)
+    album = files.make_dir(env.music / "Album")
+    with pytest.raises(PermissionError) as info:
+        files.move(env.song, album)
+    assert not isinstance(info.value, JailPolicyError)
+    assert env.song.exists()
+
+
+def test_missing_read_root_grants_nothing(env: Env, tmp_path: Path) -> None:
+    jail = PathJail([tmp_path / "Movies"], env.out)
+    with pytest.raises(JailPolicyError):
+        jail.check_read(env.song)
+    # Lexically inside a missing root is allowed; reading it just finds nothing.
+    assert jail.check_read(tmp_path / "Movies" / "clip.mov") == (tmp_path / "Movies" / "clip.mov")
