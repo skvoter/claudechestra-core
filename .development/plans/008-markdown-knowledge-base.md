@@ -70,8 +70,10 @@ Specs live in the workspace (`claudechestra/specs/`, outside this repo), so thes
 - Risk: search reads every `.md` under `KB/` on each call. Fine at Phase 1 vault sizes; smarter search is the Obsidian module's job.
 - Risk: parallel tasks. 009 (`PathJail`) also does resolve-and-contain checks. This plan does not share code with it yet: there are only two users, and 009 isn't merged. Rule of three: extract a helper if a third appears.
 
-## Open questions
+## Decisions (owner review)
 
-1. Write scoping (from the task): should skills write anywhere in `KB/`, or only under `KB/<module id>/`? The recommendation is the latter, enforced in task 010 by giving `SkillContext` a write-scoped view. This task keeps the class writing anywhere in `KB/`. Agree?
-2. Should `touched_paths()` drain (return and clear) so that the composition root can commit after each run with a shared instance? Or should there be one KB instance per run? The non-draining version is planned.
-3. Is the `.md`-only rule for `write` acceptable, or should skills be able to write attachments (e.g. `.png`) into `KB/`?
+The plan is approved and all [Guess]es are accepted.
+
+1. Skills will be limited to writing under `KB/<module id>/`. That limit is enforced in task 010 (a write-scoped view in `SkillContext`). `MarkdownKnowledgeBase` itself allows writes anywhere in `KB/`.
+2. There is one KB instance per run. `touched_paths()` is cumulative and is not cleared when read.
+3. `write` stays `.md`-only for Phase 1.
