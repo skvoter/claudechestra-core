@@ -208,3 +208,16 @@ class Notifier(Protocol):
     def ask_approval(self, task: Task, plan: Plan) -> None:
         """Tell the owner a plan is waiting for approval."""
         ...
+
+
+class ModuleRef(BaseModel):
+    """The object a module's ``claudechestra.modules`` entry point resolves to.
+
+    ``claudechestra.toml`` ships inside ``package``; the loader reads it with
+    ``importlib.resources``. ``settings_model`` validates the merged module settings.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    package: str
+    settings_model: type[BaseModel] | None = None
