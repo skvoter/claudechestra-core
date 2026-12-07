@@ -20,7 +20,7 @@ from claudechestra.models import Plan, Step, Task
 from claudechestra.poller import CycleReport
 from tests.fakes import FakeClock, FakePlanner
 from tests.gitrepo import Vaults, git
-from tests.rundeps import FAKE, OPS, make_deps, write_config
+from tests.rundeps import FAKE, NOTES, OPS, make_deps, write_config
 
 Driver = Literal["daemon", "cli"]
 
@@ -51,12 +51,24 @@ class Lifecycle:
 
 
 def make_plan(output_root: Path) -> Callable[[Task, str], Plan]:
-    """Plans by title: "Wipe" -> one destructive step; anything else -> echo, then a command."""
+    """Plans by title: "Wipe" -> one destructive step; "Note" -> write a KB note;
+    anything else -> echo, then a command."""
 
     def plan(task: Task, run_id: str) -> Plan:
         if task.title == "Wipe":
             steps = [Step(skill="ops.wipe", inputs={}, outputs=[], commands=[], risk="destructive")]
             return Plan(steps=steps, summary="Wipe everything.", run_id=run_id)
+        if task.title == "Note":
+            steps = [
+                Step(
+                    skill="notes.write_note",
+                    inputs={"title": "Live check", "body": "Hello from the agent."},
+                    outputs=["KB/notes/Live check.md"],
+                    commands=[],
+                    risk="write",
+                )
+            ]
+            return Plan(steps=steps, summary="Write a note.", run_id=run_id)
         steps = [
             Step(
                 skill="fake.echo",
@@ -85,11 +97,11 @@ def e2e(tmp_path: Path, vaults: Vaults, run_logging: None) -> Lifecycle:
     output_root = tmp_path / "AgentOutput"
     clock = FakeClock()
     planner = FakePlanner(make_plan(output_root))
-    config_path = write_config(tmp_path, vaults.mac, enabled='["fake", "ops"]')
+    config_path = write_config(tmp_path, vaults.mac, enabled='["fake", "ops", "notes"]')
     deps = make_deps(
         tmp_path,
         config_path=config_path,
-        entry_points=[FAKE, OPS],
+        entry_points=[FAKE, OPS, NOTES],
         clock=clock,
         planner=planner,
     )

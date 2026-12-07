@@ -14,6 +14,8 @@ from tests.fakes import FakePlanner, FakeSecretStore
 
 FAKE = EntryPoint(name="fake", value="tests.fake_module:module", group=ENTRY_POINT_GROUP)
 OPS = EntryPoint(name="ops", value="tests.fake_module_ops:module", group=ENTRY_POINT_GROUP)
+NOTES = EntryPoint(name="notes", value="claudechestra.notes:module", group=ENTRY_POINT_GROUP)
+"""The built-in module, pinned like the fakes so tests don't depend on the installed env."""
 KEY = "sk-ant-daemon-test-secret"
 NOTE = (
     "---\nstatus: new\ncreated: 2026-12-05T21:10\nrun_id:\nplan_sha:\n---\n# Echo\n\nEcho hello.\n"

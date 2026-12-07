@@ -239,3 +239,22 @@ def test_destructive_skill_fails_preflight(e2e: Lifecycle) -> None:
     log_text = (e2e.vaults.phone / f"Agent/Logs/{run_id}.md").read_text()
     assert "destructive steps are refused" in log_text
     assert_agent_commits_clean(e2e)
+
+
+# --- 7. built-in notes module -----------------------------------------------------------------
+
+
+def test_write_note_is_committed_to_kb(e2e: Lifecycle) -> None:
+    planned = plan_task(e2e, "Note")
+    assert "notes.write_note" in planned
+
+    phone_set(e2e, planned, TaskStatus.APPROVED)
+    e2e.cycle()
+
+    done = phone_read(e2e.vaults, TASK)
+    assert status(done) == TaskStatus.DONE
+    assert "KB/notes/Live check.md" in done.split("## Result", 1)[1]
+    note_text = (e2e.vaults.phone / "KB/notes/Live check.md").read_text()
+    assert note_text == "Hello from the agent.\n"
+    touched = assert_agent_commits_clean(e2e, {"notes"})
+    assert "KB/notes/Live check.md" in touched
