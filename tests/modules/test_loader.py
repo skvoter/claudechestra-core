@@ -117,15 +117,16 @@ def test_invalid_settings_marks_invalid(tmp_path: Path) -> None:
 
 
 def test_prerelease_core_satisfies_range(tmp_path: Path, make_module: ModuleFactory) -> None:
-    assert only(load(tmp_path, make_module(), core="0.1.0.dev0")).state == "enabled"
-    assert only(load(tmp_path, make_module(), core="0.1.5")).state == "enabled"
+    module = make_module(core=">=0.1,<0.2")
+    assert only(load(tmp_path, module, core="0.1.0.dev0")).state == "enabled"
+    assert only(load(tmp_path, module, core="0.1.5")).state == "enabled"
 
 
 @pytest.mark.parametrize("core", ["0.2.0", "0.2.0.dev0", "0.0.9"])
 def test_core_out_of_range_is_invalid(
     tmp_path: Path, make_module: ModuleFactory, core: str
 ) -> None:
-    m = only(load(tmp_path, make_module(), core=core))
+    m = only(load(tmp_path, make_module(core=">=0.1,<0.2"), core=core))
 
     assert m.state == "invalid"
     assert m.problems == (f"requires core >=0.1,<0.2, running {core}",)

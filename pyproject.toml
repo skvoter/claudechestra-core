@@ -1,6 +1,6 @@
 [project]
 name = "claudechestra-core"
-version = "0.1.0"
+version = "0.2.0.dev0"
 description = "Plan, approve and execute tasks written as markdown notes."
 readme = "README.md"
 requires-python = ">=3.12"
