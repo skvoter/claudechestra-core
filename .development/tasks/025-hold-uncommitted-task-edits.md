@@ -25,7 +25,7 @@ Still open, listed as `[Open]` in task-lifecycle.md: notes already in `Agent/Tas
 src/claudechestra/models.py          # EventKind.TASK_HELD
 src/claudechestra/vault/store.py     # poll()/archive() skip uncommitted, not-agent-touched notes; held
 src/claudechestra/poller.py          # emit TASK_HELD on entering the held set
-src/claudechestra/notify.py          # TASK_HELD logged at WARNING? (see open question)
+src/claudechestra/notify.py          # TASK_HELD is a problem: logged at WARNING
 tests/vault/test_store.py
 tests/vault/test_inbox_pickup.py     # or a new tests/vault/test_task_hold.py with real git
 tests/test_poller.py
@@ -67,4 +67,4 @@ Real temp repos (the `vaults` fixture: bare remote, "mac" and "phone" clones):
 
 ## Open questions
 
-- Should `task_held` count as a problem (WARNING in `LogNotifier`, shown under `/errors`) or as information? Recommend a problem. The task is blocked until the owner acts, and a Telegram notifier would want to tell them.
+None. Decided by the owner (2026-12-07): `task_held` is a problem. `LogNotifier` logs it at WARNING (add it to `_PROBLEMS`, with a test), and monitoring shows it under `/errors`.

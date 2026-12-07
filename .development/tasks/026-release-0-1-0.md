@@ -44,8 +44,8 @@ The owner decided (2026-12-07) that `claudechestra-monitoring` depends on core t
 ## Out of scope
 
 - Publishing to PyPI.
-- Changing repo visibility (see open question).
+- Changing repo visibility (already public since 2026-12-07).
 
 ## Open questions
 
-- **Visibility**: the specs say core is public, but `skvoter/claudechestra-core` is private on GitHub. While it stays private, installing by git URL needs GitHub credentials. That is fine on the owner's Mac (gh/git credential helper), but monitoring's CI needs a token or deploy key to fetch it. Making core public before the release removes that. The owner decides; the release itself works either way.
+None. Core was made public on 2026-12-07, so installing by git URL needs no credentials, in CI included.
