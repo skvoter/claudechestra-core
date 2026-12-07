@@ -62,6 +62,17 @@ def test_write_status_is_atomic(tmp_path: Path, clock: FakeClock) -> None:
     assert read(tmp_path) == status
 
 
+def test_failed_write_status_leaves_no_temp_file(tmp_path: Path, clock: FakeClock) -> None:
+    status = DaemonStatus(core_version="0.1.0", pid=1, started_at=clock(), heartbeat_at=clock())
+    target = tmp_path / STATUS_FILE
+    (target / "blocker").mkdir(parents=True)  # a non-empty directory cannot be replaced
+
+    with pytest.raises(IsADirectoryError):
+        write_status(target, status)
+
+    assert [p.name for p in tmp_path.iterdir()] == [STATUS_FILE]
+
+
 # --- StatusTracker ---------------------------------------------------------------------------
 
 
