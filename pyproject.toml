@@ -18,6 +18,9 @@ dependencies = [
 [project.scripts]
 claudechestra = "claudechestra.cli:app"
 
+[project.entry-points."claudechestra.modules"]
+notes = "claudechestra.notes:module"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
