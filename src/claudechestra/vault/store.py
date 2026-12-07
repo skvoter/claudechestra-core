@@ -3,7 +3,9 @@
 File I/O only: parsing and editing note text live in ``claudechestra.vault.note``. The store
 records every vault-relative path it changes so the poller can commit exactly those. It stays
 git-unaware: an injected ``is_committed`` predicate (``VaultSync.is_committed``) decides which
-inbox notes are committed and may be picked up; an uncommitted one waits in the Inbox.
+notes may be acted on. An uncommitted inbox note waits in the Inbox; a task note with uncommitted
+changes the agent did not make itself is *held* (not returned, not archived) until the owner
+commits it, so the agent never commits the owner's edits under its own name.
 
 ``MarkdownTaskReader`` is the read-only view for monitoring: it lists and reads notes in all three
 folders and has no way to change them.
@@ -63,12 +65,18 @@ class MarkdownTaskStore:
         self._is_committed = is_committed
         self._touched: dict[str, None] = {}
         self._skipped: list[SkippedNote] = []
+        self._held: list[str] = []
 
     # --- TaskSource ------------------------------------------------------------------------
 
     def poll(self) -> list[Task]:
-        """Pick up new, committed inbox notes, then return tasks that need agent action."""
+        """Pick up new, committed inbox notes, then return tasks that need agent action.
+
+        A task needing action is returned only if its note is committed or the agent changed it
+        itself; otherwise it is held (``held``) until the owner commits it.
+        """
         self._skipped = []
+        self._held = []
         for rel in _list_notes(self._vault, INBOX):
             task = self._parse(rel)
             if task is None or task.status is not TaskStatus.NEW:
@@ -77,8 +85,22 @@ class MarkdownTaskStore:
                 self._move(rel, TASKS)
             else:
                 log.debug("inbox note %s waits until the owner commits it", rel)
-        tasks = (self._parse(rel) for rel in _list_notes(self._vault, TASKS))
-        return [t for t in tasks if t is not None and t.status in _ACTIONABLE]
+        tasks = []
+        for rel in _list_notes(self._vault, TASKS):
+            task = self._parse(rel)
+            if task is None or task.status not in _ACTIONABLE:
+                continue
+            if self._settled(rel):
+                tasks.append(task)
+            else:
+                log.info("task note %s has uncommitted owner changes; held", rel)
+                self._held.append(rel)
+        return tasks
+
+    @property
+    def held(self) -> list[str]:
+        """Task ids the last ``poll`` held back because of uncommitted owner changes."""
+        return list(self._held)
 
     @property
     def skipped(self) -> list[SkippedNote]:
@@ -123,7 +145,7 @@ class MarkdownTaskStore:
         moved = []
         for rel in _list_notes(self._vault, TASKS):
             task = self._parse(rel)
-            if task is None or task.status not in _FINISHED:
+            if task is None or task.status not in _FINISHED or not self._settled(rel):
                 continue
             if (self._vault / rel).stat().st_mtime < cutoff:
                 moved.append(self._move(rel, ARCHIVE))
@@ -138,6 +160,10 @@ class MarkdownTaskStore:
         self._touched.clear()
 
     # --- internals -------------------------------------------------------------------------
+
+    def _settled(self, rel: str) -> bool:
+        """Committed, or changed only by the agent itself (e.g. after a failed commit)."""
+        return rel in self._touched or self._is_committed(rel)
 
     def _task_path(self, task_id: str) -> Path:
         return checked_note_path(self._vault, task_id, (TASKS,))
