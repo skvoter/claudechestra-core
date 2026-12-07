@@ -181,8 +181,12 @@ def test_denylist_is_case_insensitive(inputs: Path, out: Path, log: FakeRunLog) 
 def test_symlink_to_denylisted_tool_refused(
     inputs: Path, out: Path, log: FakeRunLog, tmp_path: Path
 ) -> None:
-    rm = shutil.which("rm")
-    assert rm is not None
+    # Our own standalone ``rm``: the system one may be a multi-call binary (Ubuntu 26.04's
+    # Rust coreutils), whose real path is named ``coreutils``, not ``rm``.
+    rm = tmp_path / "bin" / "rm"
+    rm.parent.mkdir()
+    rm.write_text("#!/bin/sh\nexit 0\n")
+    rm.chmod(0o755)
     alias = tmp_path / "harmless"
     alias.symlink_to(rm)
     victim = inputs / "in.txt"
