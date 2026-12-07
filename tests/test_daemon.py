@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -18,14 +19,25 @@ from claudechestra.daemon import (
     install_stop_handlers,
 )
 from claudechestra.events import EVENTS_DIR, event_files
-from claudechestra.models import Event, EventKind
+from claudechestra.models import (
+    STATUS_FILE,
+    DaemonStatus,
+    Event,
+    EventKind,
+    Plan,
+    Step,
+    Task,
+    TaskStatus,
+)
 from claudechestra.orchestrator import INTERRUPTED_MESSAGE
 from claudechestra.planner.claude import PlanningError
 from claudechestra.poller import CycleReport
+from claudechestra.status import StatusTracker
 from claudechestra.vault.git import SyncResult, VaultSync
-from tests.fakes import FakeSecretStore
+from claudechestra.vault.note import set_fields
+from tests.fakes import FakePlanner, FakeSecretStore
 from tests.gitrepo import Vaults, git, needs_git, owner_commit, phone_push, phone_read
-from tests.rundeps import NOTE, make_config, make_deps, which_from
+from tests.rundeps import FAKE, NOTE, OPS, make_config, make_deps, which_from
 
 # --- build_daemon: every component wired -------------------------------------------------
 
@@ -111,6 +123,66 @@ def test_module_disabled_is_recorded(tmp_path: Path) -> None:
     assert any("ghost" in e.message for e in disabled)
 
 
+@needs_git
+def test_status_written_at_startup(tmp_path: Path, vaults: Vaults) -> None:
+    daemon = build_daemon(make_config(tmp_path, vaults.mac), make_deps(tmp_path))
+
+    daemon.startup()
+
+    status = read_status(tmp_path)
+    assert status.pid == os.getpid()
+    assert status.last_poll_at is None
+    assert [m.id for m in status.modules] == ["fake"]
+
+
+@needs_git
+def test_cycle_updates_last_poll_and_sync(tmp_path: Path, vaults: Vaults) -> None:
+    daemon = build_daemon(make_config(tmp_path, vaults.mac), make_deps(tmp_path))
+
+    daemon.run_cycle()
+
+    status = read_status(tmp_path)
+    assert status.last_poll_at is not None
+    assert status.last_sync is not None
+    assert status.last_sync.ok
+
+
+def wait_plan(task: Task, run_id: str) -> Plan:
+    step = Step(skill="ops.wait", inputs={}, outputs=[], commands=[], risk="write")
+    return Plan(steps=[step], summary="Wait.", run_id=run_id)
+
+
+def _current_step(folder: Path) -> int | None:
+    run = read_status(folder).current_run
+    return None if run is None else run.step
+
+
+@needs_git
+def test_status_shows_run_in_progress(tmp_path: Path, vaults: Vaults) -> None:
+    config = make_config(tmp_path, vaults.mac, enabled_modules=["fake", "ops"])
+    deps = make_deps(tmp_path, entry_points=[FAKE, OPS], planner=FakePlanner(wait_plan))
+    daemon = build_daemon(config, deps)
+    phone_push(vaults, "Agent/Inbox/wait.md", NOTE)
+    daemon.run_cycle()  # planned
+    task = "Agent/Tasks/wait.md"
+    phone_push(vaults, task, set_fields(phone_read(vaults, task), status=TaskStatus.APPROVED))
+
+    cycle = threading.Thread(target=daemon.run_cycle, daemon=True)
+    cycle.start()
+    _wait_for(lambda: any((tmp_path / "AgentOutput").glob("*/started")), timeout=30)
+    # the child reports the step over a pipe and runs it at once: let the parent catch up
+    _wait_for(lambda: _current_step(tmp_path) == 1, timeout=30)
+
+    run = read_status(tmp_path).current_run
+    assert run is not None
+    assert (run.task_id, run.step, run.steps) == (task, 1, 1)
+    (tmp_path / "AgentOutput" / run.run_id / "release").write_text("")
+    cycle.join(30)
+
+    assert not cycle.is_alive()
+    assert read_status(tmp_path).current_run is None
+
+
 # --- startup: stale rebase ----------------------------------------------------------------
 
 
@@ -152,6 +224,38 @@ def no_rebase_sync(tmp_path: Path) -> VaultSync:
     return VaultSync(tmp_path, run=run)
 
 
+def tracker_for(tmp_path: Path) -> StatusTracker:
+    return StatusTracker(
+        tmp_path / "state" / STATUS_FILE,
+        lambda: datetime.now().astimezone(),
+        core_version="0.1.0",
+        pid=1,
+        modules=[],
+    )
+
+
+def read_status(tmp_path: Path) -> DaemonStatus:
+    return DaemonStatus.model_validate_json((tmp_path / "state" / STATUS_FILE).read_text())
+
+
+def test_stopped_at_after_run_forever_returns(tmp_path: Path) -> None:
+    stop = threading.Event()
+    poller = CountingPoller(lambda n: stop.set())
+    daemon = Daemon(
+        sync=no_rebase_sync(tmp_path),
+        poller=poller,
+        poll_interval_s=0,
+        status=tracker_for(tmp_path),
+    )
+
+    daemon.run_forever(stop)
+
+    status = read_status(tmp_path)
+    assert status.stopped_at is not None
+    assert status.last_poll_at is not None
+    assert not [t for t in threading.enumerate() if t.name == "claudechestra-heartbeat"]
+
+
 def run_in_thread(daemon: Daemon, stop: threading.Event) -> threading.Thread:
     thread = threading.Thread(target=daemon.run_forever, args=(stop,), daemon=True)
     thread.start()
@@ -160,7 +264,12 @@ def run_in_thread(daemon: Daemon, stop: threading.Event) -> threading.Thread:
 
 def test_stop_during_the_wait_returns_promptly(tmp_path: Path) -> None:
     poller = CountingPoller()
-    daemon = Daemon(sync=no_rebase_sync(tmp_path), poller=poller, poll_interval_s=30)
+    daemon = Daemon(
+        sync=no_rebase_sync(tmp_path),
+        poller=poller,
+        poll_interval_s=30,
+        status=tracker_for(tmp_path),
+    )
     stop = threading.Event()
     thread = run_in_thread(daemon, stop)
     _wait_for(lambda: poller.cycles == 1)
@@ -184,7 +293,12 @@ def test_stop_during_a_cycle_lets_it_finish_and_starts_no_other(tmp_path: Path) 
         finished.append(n)
 
     poller = CountingPoller(hook)
-    daemon = Daemon(sync=no_rebase_sync(tmp_path), poller=poller, poll_interval_s=0)
+    daemon = Daemon(
+        sync=no_rebase_sync(tmp_path),
+        poller=poller,
+        poll_interval_s=0,
+        status=tracker_for(tmp_path),
+    )
 
     daemon.run_forever(stop)
 
@@ -202,7 +316,12 @@ def test_a_failing_cycle_is_logged_and_the_loop_goes_on(
         stop.set()
 
     poller = CountingPoller(hook)
-    daemon = Daemon(sync=no_rebase_sync(tmp_path), poller=poller, poll_interval_s=0)
+    daemon = Daemon(
+        sync=no_rebase_sync(tmp_path),
+        poller=poller,
+        poll_interval_s=0,
+        status=tracker_for(tmp_path),
+    )
 
     daemon.run_forever(stop)
 

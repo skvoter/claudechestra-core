@@ -3,7 +3,8 @@
 ``build_daemon`` is the one place that creates the concrete adapters (vault sync, task store,
 KB, run logs, runner, committer, planner, orchestrator, poller); everything else receives its
 dependencies through constructors. Every event goes through ``RecordingNotifier``, so it is also
-written to the event log in the state dir for monitoring. ``Daemon.run_forever`` aborts a stale
+written to the event log in the state dir for monitoring, and ``status.json`` there tracks the
+heartbeat, each cycle and the run in progress. ``Daemon.run_forever`` aborts a stale
 rebase, then runs one poll cycle every ``poll_interval_s`` until the stop event is set. A task
 left ``running`` by a crash is failed by the orchestrator on the first cycle.
 """
@@ -29,7 +30,7 @@ from claudechestra.config import CoreConfig, default_config_path
 from claudechestra.events import EVENTS_DIR, JsonlEventLog, RecordingNotifier
 from claudechestra.ids import new_run_id, random_suffix
 from claudechestra.interfaces import Notifier, Planner, RunContext, RunLog
-from claudechestra.models import Event, EventKind
+from claudechestra.models import STATUS_FILE, Event, EventKind, ModuleStatus
 from claudechestra.modules.loader import LoadReport, Which, discover, load_modules
 from claudechestra.modules.registry import SkillRegistry
 from claudechestra.notify import LogNotifier
@@ -39,6 +40,7 @@ from claudechestra.poller import AgentCommitter, CycleReport, Poller, RecordedPa
 from claudechestra.runner.audit import MarkdownRunLog
 from claudechestra.runner.local import LocalRunner
 from claudechestra.secrets import KeyringSecretStore, SecretStore
+from claudechestra.status import Heartbeat, StatusTracker, TrackingRunLog
 from claudechestra.vault.git import VaultSync
 from claudechestra.vault.kb import MarkdownKnowledgeBase
 from claudechestra.vault.store import MarkdownTaskStore
@@ -48,6 +50,8 @@ LOG_FILE = Path("Library/Logs/claudechestra/core.log")
 LOG_MAX_BYTES = 1_000_000
 LOG_BACKUPS = 5
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+MIN_HEARTBEAT_S = 1.0
+"""Floor for the heartbeat interval (the config allows 30-60 s; tests use 0 for the loop)."""
 
 log = logging.getLogger(__name__)
 
@@ -94,18 +98,23 @@ class Cycle(Protocol):
 
 
 class Daemon:
-    def __init__(self, *, sync: VaultSync, poller: Cycle, poll_interval_s: float) -> None:
+    def __init__(
+        self, *, sync: VaultSync, poller: Cycle, poll_interval_s: float, status: StatusTracker
+    ) -> None:
         self._sync = sync
         self._poller = poller
         self._interval = poll_interval_s
+        self._status = status
 
     def startup(self) -> None:
-        """Abort a rebase a crash left in progress, so the first pull can work."""
+        """Write the first status; abort a rebase a crash left in progress, so a pull can work."""
+        self._status.beat()
         if self._sync.abort_stale_rebase():
             log.warning("aborted a stale rebase in the vault")
 
     def run_cycle(self) -> CycleReport:
         report = self._poller.run_cycle()
+        self._status.cycle_done(report)
         log.info(
             "cycle: pull=%s paused=%s handled=%d failed=%d archived=%d committed=%s push=%s",
             "ok" if report.pull.ok else "failed",
@@ -121,13 +130,20 @@ class Daemon:
     def run_forever(self, stop: threading.Event) -> None:
         """Cycle until ``stop`` is set; a set during a cycle lets that cycle finish."""
         self.startup()
+        heartbeat = Heartbeat(self._status, max(self._interval, MIN_HEARTBEAT_S), stop)
+        heartbeat.start()
         log.info("daemon started, polling every %g s", self._interval)
-        while not stop.is_set():
-            try:
-                self.run_cycle()
-            except Exception:
-                log.exception("poll cycle failed; trying again next cycle")
-            stop.wait(self._interval)
+        try:
+            while not stop.is_set():
+                try:
+                    self.run_cycle()
+                except Exception:
+                    log.exception("poll cycle failed; trying again next cycle")
+                stop.wait(self._interval)
+        finally:
+            stop.set()
+            heartbeat.join()
+            self._status.stopped()
         log.info("daemon stopped")
 
 
@@ -138,6 +154,16 @@ def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
     report = load_modules(deps.entry_points, __version__, config, env=deps.env, which=deps.which)
     _report_modules(report, config, notifier, clock)
     registry = SkillRegistry(report)
+    status = StatusTracker(
+        config.state_dir / STATUS_FILE,
+        clock,
+        core_version=__version__,
+        pid=os.getpid(),
+        modules=[
+            ModuleStatus(id=m.id, version=m.version, state=m.state, problems=list(m.problems))
+            for m in report.modules
+        ],
+    )
     planner = deps.planner or make_claude_planner(
         deps.secrets, config.planner_model, config.output_root
     )
@@ -151,7 +177,7 @@ def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
         read_roots=config.allowed_inputs,
         vault=vault,
         kb=MarkdownKnowledgeBase(vault),
-        run_log_factory=_recording(partial(MarkdownRunLog, vault), run_logs),
+        run_log_factory=_tracking(_recording(partial(MarkdownRunLog, vault), run_logs), status),
         timeout_s=config.run_timeout_s,
     )
     committer = AgentCommitter(
@@ -178,7 +204,7 @@ def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
         vault=vault,
         clock=clock,
     )
-    return Daemon(sync=sync, poller=poller, poll_interval_s=config.poll_interval_s)
+    return Daemon(sync=sync, poller=poller, poll_interval_s=config.poll_interval_s, status=status)
 
 
 def _recording(
@@ -190,6 +216,17 @@ def _recording(
         run_log = factory(ctx)
         paths.add(run_log.path)
         return run_log
+
+    return make
+
+
+def _tracking(
+    factory: Callable[[RunContext], RunLog], status: StatusTracker
+) -> Callable[[RunContext], RunLog]:
+    """Wrap a run log factory so each run's progress shows in ``status.json``."""
+
+    def make(ctx: RunContext) -> RunLog:
+        return TrackingRunLog(factory(ctx), status)
 
     return make
 

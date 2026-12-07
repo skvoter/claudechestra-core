@@ -6,12 +6,17 @@ import pytest
 from pydantic import ValidationError
 
 from claudechestra.models import (
+    STATUS_FILE,
     CommandRecord,
+    CurrentRun,
+    DaemonStatus,
     Event,
     EventKind,
+    ModuleStatus,
     Plan,
     RunResult,
     Step,
+    SyncState,
     Task,
     TaskEntry,
     TaskStatus,
@@ -168,6 +173,51 @@ def test_task_entry_holds_task_folder_and_update_time() -> None:
     assert entry.updated == updated
     with pytest.raises(ValidationError):
         TaskEntry.model_validate({**entry.model_dump(), "folder": "logs"})
+
+
+AT = datetime.fromisoformat("2026-12-08T10:15:30+04:00")
+
+
+def daemon_status(**overrides: Any) -> DaemonStatus:
+    data: dict[str, Any] = {
+        "core_version": "0.1.0",
+        "pid": 12345,
+        "started_at": AT,
+        "heartbeat_at": AT,
+        "last_poll_at": AT,
+        "last_sync": SyncState(ok=False, at=AT, error="rebase conflict"),
+        "paused": True,
+        "current_run": CurrentRun(
+            run_id="20261208-1015-a3f9", task_id="Agent/Tasks/x.md", step=1, steps=2, started_at=AT
+        ),
+        "modules": [ModuleStatus(id="audio", version="0.1.0", state="enabled", problems=[])],
+    }
+    data.update(overrides)
+    return DaemonStatus.model_validate(data)
+
+
+def test_daemon_status_round_trips_through_json() -> None:
+    status = daemon_status()
+
+    assert DaemonStatus.model_validate_json(status.model_dump_json()) == status
+    assert status.schema_version == 1
+    assert status.stopped_at is None
+    assert STATUS_FILE == "status.json"
+
+
+def test_daemon_status_minimal_defaults() -> None:
+    status = DaemonStatus(core_version="0.1.0", pid=1, started_at=AT, heartbeat_at=AT)
+
+    assert status.last_poll_at is None
+    assert status.last_sync is None
+    assert status.paused is False
+    assert status.current_run is None
+    assert status.modules == []
+
+
+def test_daemon_status_rejects_unknown_fields() -> None:
+    with pytest.raises(ValidationError):
+        DaemonStatus.model_validate({**daemon_status().model_dump(), "vault": "/secret/path"})
 
 
 def test_task_held_kind_value() -> None:

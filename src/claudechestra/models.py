@@ -158,3 +158,55 @@ class Event(_Model):
     task_id: str | None = None
     run_id: str | None = None
     message: str
+
+
+STATUS_FILE = "status.json"
+"""The daemon's heartbeat file in the state dir, read by monitoring."""
+
+
+class SyncState(_Model):
+    """Result of the last pull."""
+
+    ok: bool
+    at: datetime
+    error: str | None = None
+
+
+class CurrentRun(_Model):
+    """The run in progress."""
+
+    run_id: str
+    task_id: str
+    step: int
+    """1-based step now running; 0 before the first step starts."""
+    steps: int
+    started_at: datetime
+
+
+class ModuleStatus(_Model):
+    """A loaded module's state, as the loader reported it."""
+
+    id: str
+    version: str | None
+    state: str
+    """Loader state: ``enabled``, ``disabled`` or ``invalid``."""
+    problems: list[str] = []
+
+
+class DaemonStatus(_Model):
+    """``status.json``: what the daemon is doing now. Runtime facts only, never config values."""
+
+    schema_version: int = 1
+    core_version: str
+    pid: int
+    started_at: datetime
+    heartbeat_at: datetime
+    """Moved every poll interval by a thread, even during a long run: the process is alive."""
+    last_poll_at: datetime | None = None
+    """Set after each cycle: the loop is making progress."""
+    last_sync: SyncState | None = None
+    paused: bool = False
+    current_run: CurrentRun | None = None
+    modules: list[ModuleStatus] = []
+    stopped_at: datetime | None = None
+    """Set on a clean stop; missing after a crash."""
