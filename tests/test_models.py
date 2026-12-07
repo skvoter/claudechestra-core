@@ -13,6 +13,7 @@ from claudechestra.models import (
     RunResult,
     Step,
     Task,
+    TaskEntry,
     TaskStatus,
 )
 
@@ -156,3 +157,14 @@ def test_command_record_is_frozen_strict_and_picklable() -> None:
         CommandRecord.model_validate({**record.model_dump(), "extra": 1})
     with pytest.raises(ValidationError):
         record.exit_code = 1  # type: ignore[misc]
+
+
+def test_task_entry_holds_task_folder_and_update_time() -> None:
+    updated = datetime.fromisoformat("2026-12-07T20:00:00+04:00")
+    entry = TaskEntry(task=Task.model_validate(task_data()), folder="archive", updated=updated)
+
+    assert entry.task.title == "Master beat_042 for Bandcamp"
+    assert entry.folder == "archive"
+    assert entry.updated == updated
+    with pytest.raises(ValidationError):
+        TaskEntry.model_validate({**entry.model_dump(), "folder": "logs"})
