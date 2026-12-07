@@ -41,6 +41,8 @@ class CoreConfig(BaseModel):
     planner_model: str = DEFAULT_PLANNER_MODEL
     enabled_modules: list[str] = Field(default_factory=list)
     modules: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    monitoring: dict[str, Any] = Field(default_factory=dict)
+    """``[monitoring]``: owned and validated by claudechestra-monitoring; core never reads it."""
 
     @field_validator("vault", "state_dir", "output_root", mode="after")
     @classmethod
