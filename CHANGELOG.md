@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1 — 2026-12-08
+
+Backward-compatible: modules pinned to `>=0.1,<0.2` keep loading. Install from the git tag `v0.1.1`.
+
+### Modules
+
+- Built-in module `notes`, shipped with the core and opt-in through `enabled_modules`. Its skill `notes.write_note` creates a new markdown note at `KB/notes/<title>.md` and never overwrites an existing one. It lets the whole flow be checked live with the real planner without installing a module.
+
+### Safety
+
+- The command helper also refuses multi-call binaries (`coreutils`, `busybox`, `toybox`), which run any utility named in their arguments, and GNU `grm`, `gmv`, `gdd`.
+
 ## 0.1.0 — 2026-12-08
 
 The first release. Not on PyPI; install from the git tag `v0.1.0`.
