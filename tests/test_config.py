@@ -40,6 +40,7 @@ def test_minimal_config_loads_with_defaults(tmp_path: Path, home: Path) -> None:
         planner_model=DEFAULT_PLANNER_MODEL,
         enabled_modules=[],
         modules={},
+        monitoring={},
     )
 
 
@@ -141,6 +142,28 @@ def test_token_like_but_not_secret_keys_are_allowed(tmp_path: Path, home: Path) 
     config = load_config(write_config(tmp_path, text), home)
 
     assert config.modules["x"] == {"max_tokens": 1000, "tokenizer": "t"}
+
+
+def test_monitoring_section_is_kept_unvalidated(tmp_path: Path, home: Path) -> None:
+    text = 'vault = "~/V"\n[monitoring]\nhost = "127.0.0.1"\nport = 8765\nrefresh_s = 15\n'
+
+    config = load_config(write_config(tmp_path, text), home)
+
+    assert config.monitoring == {"host": "127.0.0.1", "port": 8765, "refresh_s": 15}
+
+
+def test_monitoring_section_secret_keys_are_rejected(tmp_path: Path, home: Path) -> None:
+    path = write_config(tmp_path, 'vault = "~/V"\n[monitoring]\napi_key = "x"\n')
+
+    with pytest.raises(ConfigError, match=r"monitoring\.api_key"):
+        load_config(path, home)
+
+
+def test_monitoring_typo_is_still_an_unknown_key(tmp_path: Path, home: Path) -> None:
+    path = write_config(tmp_path, 'vault = "~/V"\n[monitorin]\nport = 8765\n')
+
+    with pytest.raises(ConfigError, match="monitorin"):
+        load_config(path, home)
 
 
 DEFAULTS = {"lufs": -16, "format": "wav"}

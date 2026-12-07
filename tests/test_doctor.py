@@ -128,6 +128,18 @@ def test_config_valid(tmp_path: Path) -> None:
     assert config.vault == tmp_path / "vault"
 
 
+def test_config_with_monitoring_section_is_valid(tmp_path: Path) -> None:
+    path = write_config(tmp_path, tmp_path / "vault")
+    with path.open("a", encoding="utf-8") as f:
+        f.write('\n[monitoring]\nhost = "127.0.0.1"\nport = 8765\n')
+
+    result, config = check_config(path, tmp_path)
+
+    assert result.status == "ok", result.detail
+    assert config is not None
+    assert config.monitoring == {"host": "127.0.0.1", "port": 8765}
+
+
 def test_config_missing(tmp_path: Path) -> None:
     result, config = check_config(tmp_path / "nope.toml", tmp_path)
 
