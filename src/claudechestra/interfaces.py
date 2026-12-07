@@ -245,6 +245,14 @@ class RunLog(Protocol):
         ...
 
 
+class EventSink(Protocol):
+    """Keeps a record of events for monitoring (``JsonlEventLog``)."""
+
+    def record(self, event: Event) -> None:
+        """Store one event."""
+        ...
+
+
 class Notifier(Protocol):
     """Sends events and approval requests to the owner."""
 
