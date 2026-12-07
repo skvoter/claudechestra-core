@@ -188,6 +188,32 @@ def test_empty_answer_is_rejected() -> None:
         planner(client).plan(task(), SKILLS, RUN_ID)
 
 
+def test_tool_call_without_text_gets_a_fallback_summary() -> None:
+    client = FakeMessagesClient(message(tool_use("fake__echo", {"text": "hi"})))
+
+    plan = planner(client).plan(task(), SKILLS, RUN_ID)
+
+    assert plan.summary == "1 step: fake.echo."
+    assert len(client.requests) == 1  # no retry spent on it
+
+
+def test_two_calls_without_text_list_skills_in_order() -> None:
+    calls = [tool_use("fake__echo", {"text": "a"}, 1), tool_use("fake__echo", {"text": "b"}, 2)]
+    client = FakeMessagesClient(message(*calls))
+
+    plan = planner(client).plan(task(), SKILLS, RUN_ID)
+
+    assert plan.summary == "2 steps: fake.echo, fake.echo."
+
+
+def test_whitespace_text_counts_as_no_text() -> None:
+    client = FakeMessagesClient(message(text("  \n"), tool_use("fake__echo", {"text": "hi"})))
+
+    plan = planner(client).plan(task(), SKILLS, RUN_ID)
+
+    assert plan.summary == "1 step: fake.echo."
+
+
 # --- risk ---------------------------------------------------------------------------------------
 
 

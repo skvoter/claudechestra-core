@@ -49,3 +49,7 @@ def test_retry_message_lists_every_error() -> None:
 
 def test_system_prompt_says_plan_not_execute() -> None:
     assert "not executing" in SYSTEM_PROMPT
+
+
+def test_prompt_asks_for_a_summary_even_for_one_step() -> None:
+    assert "even for a single step" in SYSTEM_PROMPT

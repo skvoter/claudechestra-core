@@ -62,6 +62,22 @@ def test_zero_step_plan_says_nothing_will_run() -> None:
     assert parse_plan_block(block) == plan
 
 
+def test_empty_summary_rendering_and_hash_are_stable() -> None:
+    # Plans written by core 0.1.1 can have an empty summary. Their hash must not change, or an
+    # upgrade would turn approving them into a plan_hash_mismatch.
+    step = Step(
+        skill="notes.write_note",
+        inputs={"title": "Live check", "body": "Hi"},
+        outputs=["KB/notes/Live check.md"],
+        commands=[],
+        risk="write",
+    )
+    rendered = render_plan(Plan(steps=[step], summary="", run_id="20261208-0231-32ce"))
+
+    assert rendered.splitlines()[1] == "**Summary:** "
+    assert plan_sha(rendered) == "f6138db004227b4b"
+
+
 def test_sha_is_16_lowercase_hex() -> None:
     assert re.fullmatch(r"[0-9a-f]{16}", plan_sha(render_plan(make_plan())))
 
