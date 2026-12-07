@@ -2,9 +2,10 @@
 
 ``build_daemon`` is the one place that creates the concrete adapters (vault sync, task store,
 KB, run logs, runner, committer, planner, orchestrator, poller); everything else receives its
-dependencies through constructors. ``Daemon.run_forever`` aborts a stale rebase, then runs one
-poll cycle every ``poll_interval_s`` until the stop event is set. A task left ``running`` by a
-crash is failed by the orchestrator on the first cycle.
+dependencies through constructors. Every event goes through ``RecordingNotifier``, so it is also
+written to the event log in the state dir for monitoring. ``Daemon.run_forever`` aborts a stale
+rebase, then runs one poll cycle every ``poll_interval_s`` until the stop event is set. A task
+left ``running`` by a crash is failed by the orchestrator on the first cycle.
 """
 
 import logging
@@ -25,6 +26,7 @@ from typing import Protocol
 
 from claudechestra import __version__
 from claudechestra.config import CoreConfig, default_config_path
+from claudechestra.events import EVENTS_DIR, JsonlEventLog, RecordingNotifier
 from claudechestra.ids import new_run_id, random_suffix
 from claudechestra.interfaces import Notifier, Planner, RunContext, RunLog
 from claudechestra.models import Event, EventKind
@@ -132,7 +134,7 @@ class Daemon:
 def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
     """Create every component from the config. Raises if the daemon cannot run safely."""
     clock = deps.clock
-    notifier = LogNotifier()
+    notifier = RecordingNotifier(JsonlEventLog(config.state_dir / EVENTS_DIR), LogNotifier())
     report = load_modules(deps.entry_points, __version__, config, env=deps.env, which=deps.which)
     _report_modules(report, config, notifier, clock)
     registry = SkillRegistry(report)

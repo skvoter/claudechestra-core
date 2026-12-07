@@ -421,6 +421,19 @@ class FakeNotifier:
         return [e.kind for e in self.events]
 
 
+class FakeEventSink:
+    """`EventSink` keeping events in a list; ``fail=True`` makes ``record`` raise."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.events: list[Event] = []
+        self.fail = fail
+
+    def record(self, event: Event) -> None:
+        if self.fail:
+            raise OSError("disk full")
+        self.events.append(event)
+
+
 # --- Planner: Messages API client ---------------------------------------------------------------
 
 from typing import Any  # noqa: E402

@@ -49,6 +49,7 @@ def make_config(tmp_path: Path, vault: Path, **kw: object) -> CoreConfig:
         "output_root": tmp_path / "AgentOutput",
         "allowed_inputs": [music],
         "enabled_modules": ["fake"],
+        "state_dir": tmp_path / "state",
         **kw,
     }
     return CoreConfig.model_validate(data)

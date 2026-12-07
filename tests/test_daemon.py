@@ -17,6 +17,8 @@ from claudechestra.daemon import (
     configure_logging,
     install_stop_handlers,
 )
+from claudechestra.events import EVENTS_DIR, event_files
+from claudechestra.models import Event, EventKind
 from claudechestra.orchestrator import INTERRUPTED_MESSAGE
 from claudechestra.planner.claude import PlanningError
 from claudechestra.poller import CycleReport
@@ -76,6 +78,37 @@ def test_enabled_module_that_cannot_load_is_reported(
     warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert any("module_disabled" in m and "fake" in m and "fake-tool" in m for m in warnings)
     assert any("module_disabled" in m and "ghost" in m for m in warnings)
+
+
+def recorded(tmp_path: Path) -> list[Event]:
+    """Events the daemon wrote to the event log in the test config's state dir."""
+    return [
+        Event.model_validate_json(line)
+        for path in event_files(tmp_path / "state" / EVENTS_DIR)
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
+@needs_git
+def test_cycle_events_are_recorded(tmp_path: Path, vaults: Vaults) -> None:
+    phone_push(vaults, "Agent/Inbox/echo.md", NOTE)
+    daemon = build_daemon(make_config(tmp_path, vaults.mac), make_deps(tmp_path))
+
+    daemon.run_cycle()
+
+    events = [(e.kind, e.task_id) for e in recorded(tmp_path)]
+    assert (EventKind.TASK_PICKED_UP, "Agent/Tasks/echo.md") in events
+    assert (EventKind.TASK_PLANNED, "Agent/Tasks/echo.md") in events
+    assert not (Path.cwd() / "~").exists()
+
+
+def test_module_disabled_is_recorded(tmp_path: Path) -> None:
+    config = make_config(tmp_path, tmp_path / "vault", enabled_modules=["fake", "ghost"])
+
+    build_daemon(config, make_deps(tmp_path))
+
+    disabled = [e for e in recorded(tmp_path) if e.kind is EventKind.MODULE_DISABLED]
+    assert any("ghost" in e.message for e in disabled)
 
 
 # --- startup: stale rebase ----------------------------------------------------------------
