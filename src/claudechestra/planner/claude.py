@@ -102,7 +102,7 @@ class ClaudePlanner:
             response = self._send(tools, content)
             steps, summary, errors = _read_answer(response, by_tool, output_dir, self._max_steps)
             if not errors:
-                return Plan(steps=steps, summary=summary, run_id=run_id)
+                return Plan(steps=steps, summary=summary or fallback_summary(steps), run_id=run_id)
             log.info("plan for %s invalid (attempt %d): %s", task.id, attempt + 1, errors)
         raise PlanningError("invalid plan after retry: " + "; ".join(errors))
 
@@ -133,6 +133,13 @@ class ClaudePlanner:
         if response.stop_reason == "max_tokens":
             raise PlanningError("Claude's answer was cut off (max_tokens)")
         return response
+
+
+def fallback_summary(steps: Sequence[Step]) -> str:
+    """A summary from the skill names, for an answer with steps but no text (never empty)."""
+    return (
+        f"{len(steps)} step{'' if len(steps) == 1 else 's'}: {', '.join(s.skill for s in steps)}."
+    )
 
 
 def _read_answer(

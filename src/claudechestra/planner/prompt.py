@@ -14,8 +14,8 @@ How to plan:
 - For file paths, use the paths given in the task's inputs or named in the request. Do not \
 invent paths.
 - If no tool fits the request, call no tool and explain why in one or two sentences.
-- Write a short summary of the plan as text: what will happen and why. The owner reads it on \
-a phone, so keep it brief.\
+- Always write a short summary of the plan as text, even for a single step: what will \
+happen and why. The owner reads it on a phone, so keep it brief.\
 """
 
 
