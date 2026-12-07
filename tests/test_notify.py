@@ -34,6 +34,7 @@ def test_notify_logs_info_for_normal_events(caplog: pytest.LogCaptureFixture) ->
         EventKind.PLANNER_ERROR,
         EventKind.PLAN_HASH_MISMATCH,
         EventKind.INVALID_TRANSITION,
+        EventKind.TASK_HELD,
     ],
 )
 def test_notify_logs_warning_for_problems(

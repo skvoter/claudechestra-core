@@ -479,3 +479,30 @@ def test_disallowed_path_fails_commit_loudly_and_keeps_paths(
     assert "Agent/Tasks/x.md" in w.store.touched_paths()
 
     assert not w.cycle().committed  # still refused next cycle, never silently dropped
+
+
+# --- held task notes ------------------------------------------------------------------------
+
+
+def test_task_held_is_emitted_once_per_hold(w: World) -> None:
+    phone_push(w, "Agent/Inbox/x.md", NOTE)
+    w.cycle()  # planned, committed
+    rel = "Agent/Tasks/x.md"
+    approved = set_fields((w.mac / rel).read_text(), status=TaskStatus.APPROVED)
+    (w.mac / rel).write_text(approved)  # owner approves on the mac, no commit
+
+    for _ in range(3):
+        w.cycle()
+
+    held = [e for e in w.notifier.events if e.kind is EventKind.TASK_HELD]
+    assert [(e.task_id, e.message) for e in held] == [
+        (rel, "uncommitted changes; waiting for the owner to commit")
+    ]
+
+    owner_commit(w.mac, rel, approved, "approve on the mac")
+    w.cycle()  # released: runs
+    text = set_fields((w.mac / rel).read_text(), status=TaskStatus.APPROVED)
+    (w.mac / rel).write_text(text)  # held again
+    w.cycle()
+
+    assert len([e for e in w.notifier.events if e.kind is EventKind.TASK_HELD]) == 2

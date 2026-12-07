@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 
@@ -439,3 +440,93 @@ def test_conforms_to_protocols(store: MarkdownTaskStore) -> None:
     tasks: TaskStore = store
     assert source.poll() == []
     assert tasks is store
+
+
+# --- held: task notes with uncommitted owner edits -----------------------------------------
+
+
+def committed_except(*paths: str) -> Callable[[str], bool]:
+    return lambda rel: rel not in paths
+
+
+def test_uncommitted_task_note_is_held_and_not_returned(vault: Path) -> None:
+    vault.mkdir()
+    put(vault, "Agent/Tasks/a.md", note_text("approved"))
+    put(vault, "Agent/Tasks/b.md", note_text("approved"))
+    store = MarkdownTaskStore(
+        vault, clock=lambda: NOW, is_committed=committed_except("Agent/Tasks/a.md")
+    )
+
+    assert [t.id for t in store.poll()] == ["Agent/Tasks/b.md"]
+    assert store.held == ["Agent/Tasks/a.md"]
+
+
+def test_held_is_reset_each_poll(vault: Path) -> None:
+    vault.mkdir()
+    put(vault, "Agent/Tasks/a.md", note_text("approved"))
+    uncommitted = {"Agent/Tasks/a.md"}
+    store = MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=lambda r: r not in uncommitted)
+    store.poll()
+
+    uncommitted.clear()
+
+    assert [t.id for t in store.poll()] == ["Agent/Tasks/a.md"]
+    assert store.held == []
+
+
+def test_note_moved_from_inbox_is_not_held(vault: Path) -> None:
+    vault.mkdir()
+    put(vault, "Agent/Inbox/x.md", note_text("new"))
+    store = MarkdownTaskStore(
+        vault, clock=lambda: NOW, is_committed=lambda rel: rel == "Agent/Inbox/x.md"
+    )
+
+    assert [t.id for t in store.poll()] == ["Agent/Tasks/x.md"]
+    assert store.held == []
+
+
+def test_agent_touched_note_is_not_held(vault: Path) -> None:
+    vault.mkdir()
+    put(vault, "Agent/Tasks/a.md", note_text("new"))
+    store = MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=lambda _: False)
+    store.update("Agent/Tasks/a.md", status=TaskStatus.APPROVED)  # agent's own, uncommitted
+
+    assert [t.id for t in store.poll()] == ["Agent/Tasks/a.md"]
+    assert store.held == []
+
+
+def test_non_actionable_notes_are_not_checked(vault: Path) -> None:
+    vault.mkdir()
+    for status in ("planned", "done", "failed", "approved"):
+        put(vault, f"Agent/Tasks/{status}.md", note_text(status))
+    asked: list[str] = []
+
+    def is_committed(rel: str) -> bool:
+        asked.append(rel)
+        return True
+
+    MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=is_committed).poll()
+
+    assert asked == ["Agent/Tasks/approved.md"]
+
+
+def test_archive_skips_uncommitted_untouched_notes(vault: Path) -> None:
+    vault.mkdir()
+    for name in ("a", "b"):
+        age(put(vault, f"Agent/Tasks/{name}.md", note_text("done")), days=8)
+    store = MarkdownTaskStore(
+        vault, clock=lambda: NOW, is_committed=committed_except("Agent/Tasks/a.md")
+    )
+
+    assert store.archive() == ["Agent/Archive/b.md"]
+    assert (vault / "Agent/Tasks/a.md").exists()
+
+
+def test_archive_moves_agent_touched_uncommitted_note(vault: Path) -> None:
+    vault.mkdir()
+    put(vault, "Agent/Tasks/a.md", note_text("approved"))
+    store = MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=lambda _: False)
+    store.update("Agent/Tasks/a.md", status=TaskStatus.DONE)
+    age(vault / "Agent/Tasks/a.md", days=8)
+
+    assert store.archive() == ["Agent/Archive/a.md"]

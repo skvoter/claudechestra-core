@@ -24,6 +24,7 @@ STOP_FILE = "Agent/STOP.md"
 """Kill switch: while this file exists in the vault, cycles do nothing after the pull."""
 LOGS = "Agent/Logs"
 CHECKPOINT_MESSAGE = "agent: checkpoint before run"
+HELD_MESSAGE = "uncommitted changes; waiting for the owner to commit"
 
 log = logging.getLogger(__name__)
 
@@ -158,6 +159,8 @@ class Poller:
         self._vault = vault
         self._clock = clock
         self._paused = False
+        self._held: set[str] = set()
+        """Task ids held last cycle, so each hold is reported once."""
 
     def run_cycle(self) -> CycleReport:
         pull = self._sync.pull()
@@ -174,7 +177,9 @@ class Poller:
         handled: list[str] = []
         failed: list[tuple[str, str]] = []
         changes: list[str] = []
-        for task in self._store.poll():
+        tasks = self._store.poll()
+        self._report_held(self._store.held)
+        for task in tasks:
             try:
                 self._handler.handle(task)
                 status = self._store.get(task.id).status
@@ -216,6 +221,20 @@ class Poller:
                 message=f"pull failed ({kind}); retrying next cycle: {pull.error}",
             )
         )
+
+    def _report_held(self, held: list[str]) -> None:
+        """Notify ``TASK_HELD`` when a task becomes held; forget tasks no longer held."""
+        for task_id in held:
+            if task_id not in self._held:
+                self._notifier.notify(
+                    Event(
+                        ts=self._clock(),
+                        kind=EventKind.TASK_HELD,
+                        task_id=task_id,
+                        message=HELD_MESSAGE,
+                    )
+                )
+        self._held = set(held)
 
     def _set_paused(self, paused: bool) -> None:
         """Notify once when the kill switch turns on or off."""
