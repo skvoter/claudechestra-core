@@ -152,6 +152,11 @@ def wait_plan(task: Task, run_id: str) -> Plan:
     return Plan(steps=[step], summary="Wait.", run_id=run_id)
 
 
+def _current_step(folder: Path) -> int | None:
+    run = read_status(folder).current_run
+    return None if run is None else run.step
+
+
 @needs_git
 def test_status_shows_run_in_progress(tmp_path: Path, vaults: Vaults) -> None:
     config = make_config(tmp_path, vaults.mac, enabled_modules=["fake", "ops"])
@@ -165,6 +170,8 @@ def test_status_shows_run_in_progress(tmp_path: Path, vaults: Vaults) -> None:
     cycle = threading.Thread(target=daemon.run_cycle, daemon=True)
     cycle.start()
     _wait_for(lambda: any((tmp_path / "AgentOutput").glob("*/started")), timeout=30)
+    # the child reports the step over a pipe and runs it at once: let the parent catch up
+    _wait_for(lambda: _current_step(tmp_path) == 1, timeout=30)
 
     run = read_status(tmp_path).current_run
     assert run is not None
