@@ -52,6 +52,7 @@ tests/test_daemon.py                 # wiring test
 ```python
 class EventSink(Protocol):
     """Keeps a record of events for monitoring; never raises on behalf of the caller."""
+
     def record(self, event: Event) -> None: ...
 ```
 

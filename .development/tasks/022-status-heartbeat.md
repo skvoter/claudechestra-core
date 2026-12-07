@@ -52,18 +52,21 @@ class SyncState(_Model):
     at: datetime
     error: str | None = None
 
+
 class CurrentRun(_Model):
     run_id: str
     task_id: str
-    step: int          # 1-based step now running; 0 before the first step starts
+    step: int  # 1-based step now running; 0 before the first step starts
     steps: int
     started_at: datetime
+
 
 class ModuleStatus(_Model):
     id: str
     version: str | None
-    state: str         # loader state, e.g. "enabled", "disabled", "error"
+    state: str  # loader state, e.g. "enabled", "disabled", "error"
     problems: list[str] = []
+
 
 class DaemonStatus(_Model):
     schema_version: int = 1
@@ -72,7 +75,7 @@ class DaemonStatus(_Model):
     started_at: datetime
     heartbeat_at: datetime
     last_poll_at: datetime | None = None
-    last_sync: SyncState | None = None   # the last pull's result
+    last_sync: SyncState | None = None  # the last pull's result
     paused: bool = False
     current_run: CurrentRun | None = None
     modules: list[ModuleStatus] = []
