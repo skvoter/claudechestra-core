@@ -30,8 +30,12 @@ DENYLIST = frozenset(
     {
         # privilege, deletion, raw disk, network (specs/safety.md: no sudo, deletes, uploads)
         "sudo", "su", "doas", "rm", "mv", "dd", "curl", "wget", "ssh", "scp",
+        # GNU coreutils from Homebrew: rm, mv and dd under their g-prefixed names
+        "grm", "gmv", "gdd",
         # shells and launchers: no ``sh -c`` by another name
         "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "env", "xargs", "osascript",
+        # multi-call binaries: ``coreutils rm x`` is ``rm x``
+        "coreutils", "busybox", "toybox",
     }
 )  # fmt: skip
 """Tools refused by name, compared case-insensitively on the name and its real path."""

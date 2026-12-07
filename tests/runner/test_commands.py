@@ -201,6 +201,39 @@ def test_tool_must_be_bare_name(inputs: Path, out: Path, log: FakeRunLog, tool: 
         helper(inputs, out, log).run(tool, [])
 
 
+def test_denylist_covers_multicall_and_gnu_names() -> None:
+    assert {"coreutils", "busybox", "toybox", "grm", "gmv", "gdd"} <= DENYLIST
+
+
+def test_multicall_launcher_called_as_launcher_refused(
+    inputs: Path, out: Path, log: FakeRunLog
+) -> None:
+    # ``coreutils rm x`` is ``rm x``: the launcher picks the tool from its first argument
+    with pytest.raises(CommandRefusedError, match="'coreutils' is not allowed"):
+        helper(inputs, out, log, which=lambda n: "/usr/bin/coreutils").run("coreutils", ["rm", "x"])
+    assert log.entries == ["command refused: coreutils: 'coreutils' is not allowed"]
+
+
+def test_symlink_to_multicall_launcher_refused(
+    inputs: Path, out: Path, log: FakeRunLog, tmp_path: Path
+) -> None:
+    # Ubuntu 26.04: /usr/bin/rm is a symlink to the multi-call Rust coreutils binary
+    launcher = tmp_path / "bin" / "coreutils"
+    launcher.parent.mkdir()
+    launcher.write_text("#!/bin/sh\nexit 0\n")
+    launcher.chmod(0o755)
+    alias = tmp_path / "harmless"
+    alias.symlink_to(launcher)
+
+    with pytest.raises(CommandRefusedError, match="'coreutils' is not allowed"):
+        helper(inputs, out, log, which=lambda n: str(alias)).run("harmless", [])
+
+
+def test_multicall_names_case_insensitive(inputs: Path, out: Path, log: FakeRunLog) -> None:
+    with pytest.raises(CommandRefusedError, match="'busybox' is not allowed"):
+        helper(inputs, out, log, which=lambda n: "/bin/BusyBox").run("BusyBox", ["rm", "x"])
+
+
 def test_unknown_tool_refused(inputs: Path, out: Path, log: FakeRunLog) -> None:
     with pytest.raises(CommandRefusedError, match="not found on PATH"):
         helper(inputs, out, log, which=lambda n: None).run("ffmpeg", [])
