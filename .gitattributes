@@ -1,1 +1,2 @@
 tests/vault/fixtures/*.md -text
+.development export-ignore
