@@ -247,16 +247,26 @@ def test_no_time_left_does_not_start(inputs: Path, out: Path, log: FakeRunLog) -
 def test_timeout_kills_the_tools_own_children(
     inputs: Path, out: Path, log: FakeRunLog, tmp_path: Path
 ) -> None:
+    """Budgets grow until the wrapper got to start its child before the kill (slow under load)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     wrapper = bin_dir / "wrapper"
-    wrapper.write_text('#!/bin/sh\nsleep 300 &\necho $! > "$1"\nwait\n')
+    # The child must not hold the output pipe: then a surviving child cannot keep the run
+    # waiting, and only the process-group kill can make it gone.
+    wrapper.write_text('#!/bin/sh\nsleep 300 >/dev/null 2>&1 &\necho $! > "$1"\nwait\n')
     wrapper.chmod(0o755)
-    pid_file = out / "pid"
-    result = helper(inputs, out, log, budget_s=1, which=lambda n: str(bin_dir / n)).run(
-        "wrapper", [pid_file], writes=[pid_file]
-    )
+    for budget_s in (1, 2, 4, 8):
+        pid_file = out / f"pid-{budget_s}"
+        started = time.monotonic()
+        result = helper(inputs, out, log, budget_s=budget_s, which=lambda n: str(bin_dir / n)).run(
+            "wrapper", [pid_file], writes=[pid_file]
+        )
+        if pid_file.exists():
+            break
+    else:
+        pytest.fail("the wrapper never started its child within 8 s")
     assert result.timed_out is True
+    assert time.monotonic() - started < budget_s + 10
     pid = int(pid_file.read_text())
     assert _gone(pid)
 

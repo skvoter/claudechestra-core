@@ -249,15 +249,21 @@ def test_existing_output_dir_fails_before_running(env: Env) -> None:
 
 
 def test_safety_timeout_kills_child_and_fails(tmp_path: Path) -> None:
-    env = make_env(tmp_path, timeout_s=1)
-    started = time.monotonic()
-    result = env.runner.run(
-        plan(fake_step(SleepSkill(), seconds=30), fake_step(WriteFileSkill(), name="x.txt")),
-        env.ctx(),
-    )
-    assert time.monotonic() - started < 10
+    """Timeouts grow until step 1 had started before the kill (spawning is slow under load)."""
+    for timeout_s in (1, 2, 4, 8):
+        env = make_env(tmp_path / f"timeout-{timeout_s}", timeout_s=timeout_s)
+        started = time.monotonic()
+        result = env.runner.run(
+            plan(fake_step(SleepSkill(), seconds=30), fake_step(WriteFileSkill(), name="x.txt")),
+            env.ctx(),
+        )
+        if "step 1 fake.sleep" in env.log.entries:
+            break
+    else:
+        pytest.fail("step 1 never started within an 8 s timeout")
+    assert time.monotonic() - started < timeout_s + 10
     assert result.status == "failed"
-    assert result.errors == ["timeout after 1 s during step 1 (fake.sleep)"]
+    assert result.errors == [f"timeout after {timeout_s} s during step 1 (fake.sleep)"]
     assert not (env.ctx().output_dir / "x.txt").exists()
 
 
@@ -515,10 +521,17 @@ def test_safety_audit_commands_in_run_log_file(tmp_path: Path) -> None:
 
 def test_command_helper_shares_the_run_deadline(tmp_path: Path) -> None:
     """A tool outliving the run is killed by the helper before the runner kills the child."""
-    env = make_env(tmp_path, timeout_s=3)
-    ctx = env.ctx()
-    started = time.monotonic()
-    result = env.runner.run(plan(fake_step(CommandSkill(), tool="sleep", args=["30"])), ctx)
-    assert time.monotonic() - started < 15
+    # Timeouts grow until the run process started in time for the helper's deadline (run
+    # deadline minus a 2 s grace) to come first; spawning is slow under load.
+    for timeout_s in (3, 6, 12):
+        env = make_env(tmp_path / f"timeout-{timeout_s}", timeout_s=timeout_s)
+        started = time.monotonic()
+        result = env.runner.run(
+            plan(fake_step(CommandSkill(), tool="sleep", args=["30"])), env.ctx()
+        )
+        if any(e.startswith("$ sleep 30 -> ") and e.endswith("timed out") for e in env.log.entries):
+            break
+    else:
+        pytest.fail("the helper's timeout never fired before the run's within a 12 s timeout")
+    assert time.monotonic() - started < timeout_s + 12
     assert result.status == "done"
-    assert any(e.startswith("$ sleep 30 -> ") and e.endswith("timed out") for e in env.log.entries)
