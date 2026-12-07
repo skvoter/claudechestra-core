@@ -78,6 +78,7 @@ def test_ops_fake_module_loads_enabled(tmp_path: Path) -> None:
     assert [(s.name, s.risk) for s in m.skills] == [
         ("ops.say", "read"),
         ("ops.wipe", "destructive"),
+        ("ops.wait", "write"),
     ]
 
 

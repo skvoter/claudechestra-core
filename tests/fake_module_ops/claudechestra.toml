@@ -19,3 +19,8 @@ risk = "read"
 name = "wipe"
 entry = "tests.fake_module_ops.skills:Wipe"
 risk = "destructive"
+
+[[skills]]
+name = "wait"
+entry = "tests.fake_module_ops.skills:Wait"
+risk = "write"
