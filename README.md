@@ -6,11 +6,11 @@ proposes a plan, you approve it, and the core runs the approved steps through in
 with safety limits it enforces itself. The CLI has `claudechestra run` (the daemon),
 `claudechestra doctor` and `claudechestra --version`.
 
-**Status: 0.1.0**, the first release (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
+**Status: 0.1.1** (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
 from a git tag:
 
 ```sh
-uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.0"
+uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.1"
 ```
 
 The design specs are not in this repository; for now they live in the owner's workspace.
