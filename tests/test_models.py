@@ -168,3 +168,7 @@ def test_task_entry_holds_task_folder_and_update_time() -> None:
     assert entry.updated == updated
     with pytest.raises(ValidationError):
         TaskEntry.model_validate({**entry.model_dump(), "folder": "logs"})
+
+
+def test_task_held_kind_value() -> None:
+    assert EventKind("task_held") is EventKind.TASK_HELD

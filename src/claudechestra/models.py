@@ -146,6 +146,8 @@ class EventKind(StrEnum):
     MODULE_DISABLED = "module_disabled"
     PAUSED = "paused"
     RESUMED = "resumed"
+    TASK_HELD = "task_held"
+    """A task note has uncommitted owner changes; the agent waits until they are committed."""
 
 
 class Event(_Model):

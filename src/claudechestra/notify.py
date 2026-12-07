@@ -13,6 +13,7 @@ _PROBLEMS = frozenset(
         EventKind.SYNC_CONFLICT,
         EventKind.SYNC_ERROR,
         EventKind.MODULE_DISABLED,
+        EventKind.TASK_HELD,
     }
 )
 
