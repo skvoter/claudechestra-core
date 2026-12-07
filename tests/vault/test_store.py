@@ -1,6 +1,5 @@
 import logging
-import os
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -9,39 +8,14 @@ from claudechestra.interfaces import TaskSource, TaskStore
 from claudechestra.models import TaskStatus
 from claudechestra.vault import note
 from claudechestra.vault.store import MarkdownTaskStore, TaskIdError
+from tests.vault.notes import NOW, age, note_text, put, read
 
 FIXTURES = Path(__file__).parent / "fixtures"
-NOW = datetime(2026, 12, 20, 12, 0)
 
 
 def fixture(name: str) -> str:
     with (FIXTURES / name).open(encoding="utf-8", newline="") as f:
         return f.read()
-
-
-def note_text(status: str, title: str = "A task") -> str:
-    return (
-        f"---\nstatus: {status}\ncreated: 2026-12-05T21:10\nrun_id:\nplan_sha:\n---\n"
-        f"# {title}\n\nDo something.\n\n## Plan\n\n## Result\n"
-    )
-
-
-def put(vault: Path, rel: str, text: str) -> Path:
-    path = vault / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as f:
-        f.write(text)
-    return path
-
-
-def read(path: Path) -> str:
-    with path.open(encoding="utf-8", newline="") as f:
-        return f.read()
-
-
-def age(path: Path, days: float, now: datetime = NOW) -> None:
-    ts = (now - timedelta(days=days)).timestamp()
-    os.utime(path, (ts, ts))
 
 
 def always_committed(_path: str) -> bool:

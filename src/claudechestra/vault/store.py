@@ -4,23 +4,27 @@ File I/O only: parsing and editing note text live in ``claudechestra.vault.note`
 records every vault-relative path it changes so the poller can commit exactly those. It stays
 git-unaware: an injected ``is_committed`` predicate (``VaultSync.is_committed``) decides which
 inbox notes are committed and may be picked up; an uncommitted one waits in the Inbox.
+
+``MarkdownTaskReader`` is the read-only view for monitoring: it lists and reads notes in all three
+folders and has no way to change them.
 """
 
 import logging
 import os
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import get_args
 
-from claudechestra.models import Task, TaskStatus
+from claudechestra.models import Task, TaskEntry, TaskFolder, TaskStatus
 from claudechestra.vault import note
 
 INBOX = "Agent/Inbox"
 TASKS = "Agent/Tasks"
 ARCHIVE = "Agent/Archive"
+FOLDERS: dict[TaskFolder, str] = {"inbox": INBOX, "tasks": TASKS, "archive": ARCHIVE}
 ARCHIVE_AFTER = timedelta(days=7)
 """Finished tasks move to the archive once their file is older than this (by mtime)."""
 
@@ -65,7 +69,7 @@ class MarkdownTaskStore:
     def poll(self) -> list[Task]:
         """Pick up new, committed inbox notes, then return tasks that need agent action."""
         self._skipped = []
-        for rel in self._notes(INBOX):
+        for rel in _list_notes(self._vault, INBOX):
             task = self._parse(rel)
             if task is None or task.status is not TaskStatus.NEW:
                 continue
@@ -73,7 +77,7 @@ class MarkdownTaskStore:
                 self._move(rel, TASKS)
             else:
                 log.debug("inbox note %s waits until the owner commits it", rel)
-        tasks = (self._parse(rel) for rel in self._notes(TASKS))
+        tasks = (self._parse(rel) for rel in _list_notes(self._vault, TASKS))
         return [t for t in tasks if t is not None and t.status in _ACTIONABLE]
 
     @property
@@ -85,7 +89,7 @@ class MarkdownTaskStore:
 
     def get(self, task_id: str) -> Task:
         """Read a task note; ``task_id`` is ``Agent/Tasks/<name>.md``."""
-        return note.parse_note(task_id, self._read(self._task_path(task_id)))
+        return note.parse_note(task_id, _read(self._task_path(task_id)))
 
     def update(
         self,
@@ -96,19 +100,19 @@ class MarkdownTaskStore:
         plan_sha: str | None = None,
     ) -> None:
         """Set the given frontmatter fields; ``None`` leaves a field unchanged."""
-        text = self._read(self._task_path(task_id))
+        text = _read(self._task_path(task_id))
         self._write(task_id, note.set_fields(text, status=status, run_id=run_id, plan_sha=plan_sha))
 
     def append_section(self, task_id: str, section: str, text: str) -> None:
         """Replace the body of ``## Plan`` or ``## Result`` (adding the section if missing)."""
         name = _section(section)
-        old = self._read(self._task_path(task_id))
+        old = _read(self._task_path(task_id))
         self._write(task_id, note.replace_section(old, name, text))
 
     def read_section(self, task_id: str, section: str) -> str | None:
         """Return the text under ``## Plan`` or ``## Result`` as written, or ``None``."""
         name = _section(section)
-        return note.read_section(self._read(self._task_path(task_id)), name)
+        return note.read_section(_read(self._task_path(task_id)), name)
 
     # --- housekeeping ----------------------------------------------------------------------
 
@@ -117,7 +121,7 @@ class MarkdownTaskStore:
         cutoff = ((now or self._clock()) - ARCHIVE_AFTER).timestamp()
         self._skipped = []
         moved = []
-        for rel in self._notes(TASKS):
+        for rel in _list_notes(self._vault, TASKS):
             task = self._parse(rel)
             if task is None or task.status not in _FINISHED:
                 continue
@@ -136,46 +140,15 @@ class MarkdownTaskStore:
     # --- internals -------------------------------------------------------------------------
 
     def _task_path(self, task_id: str) -> Path:
-        folder, _, name = task_id.rpartition("/")
-        if (
-            folder != TASKS
-            or not name.endswith(".md")
-            or name.startswith(".")
-            or "\\" in name
-            or name in (".", "..")
-        ):
-            raise TaskIdError(f"task id must be {TASKS}/<name>.md: {task_id!r}")
-        path = self._vault / task_id
-        if path.resolve().parent != self._vault.resolve() / TASKS:
-            raise TaskIdError(f"task id resolves outside {TASKS}: {task_id!r}")
-        return path
-
-    def _notes(self, folder: str) -> Iterator[str]:
-        """Vault-relative paths of ``*.md`` files directly in ``folder``, sorted."""
-        path = self._vault / folder
-        if not path.is_dir():
-            return
-        for child in sorted(path.iterdir()):
-            if child.suffix == ".md" and not child.name.startswith(".") and child.is_file():
-                yield f"{folder}/{child.name}"
+        return checked_note_path(self._vault, task_id, (TASKS,))
 
     def _parse(self, rel: str) -> Task | None:
-        try:
-            return note.parse_note(rel, self._read(self._vault / rel))
-        except (note.NoteFormatError, UnicodeDecodeError) as e:
-            log.warning("skipping unreadable note %s: %s", rel, e)
-            self._skipped.append(SkippedNote(rel, str(e)))
-            return None
-
-    @staticmethod
-    def _read(path: Path) -> str:
-        with path.open(encoding="utf-8", newline="") as f:
-            return f.read()
+        return _parse_or_skip(self._vault, rel, self._skipped)
 
     def _write(self, task_id: str, text: str) -> None:
         """Atomically replace the note (temp file + rename); no-op if the text is unchanged."""
         path = self._vault / task_id
-        if path.is_file() and self._read(path) == text:
+        if path.is_file() and _read(path) == text:
             return
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         try:
@@ -205,6 +178,112 @@ class MarkdownTaskStore:
 
     def _touch(self, rel: str) -> None:
         self._touched[rel] = None
+
+
+class MarkdownTaskReader:
+    """Read-only view of the task notes in ``Agent/Inbox``, ``Agent/Tasks`` and ``Agent/Archive``.
+
+    For monitoring: it has no write methods, never runs git and records no touched paths.
+    """
+
+    def __init__(self, vault: Path) -> None:
+        self._vault = vault
+        self._skipped: list[SkippedNote] = []
+
+    def list_tasks(
+        self,
+        statuses: Collection[TaskStatus] | None = None,
+        *,
+        folders: Collection[TaskFolder] = ("inbox", "tasks", "archive"),
+    ) -> list[TaskEntry]:
+        """Parseable notes in ``folders`` with a status in ``statuses`` (all if ``None``).
+
+        Newest change first; ties by id. Unreadable notes go to ``skipped``.
+        """
+        self._skipped = []
+        entries = []
+        for folder in folders:
+            for rel in _list_notes(self._vault, FOLDERS[folder]):
+                task = _parse_or_skip(self._vault, rel, self._skipped)
+                if task is not None and (statuses is None or task.status in statuses):
+                    entries.append(self._entry(task, folder))
+        entries.sort(key=lambda e: e.task.id)
+        entries.sort(key=lambda e: e.updated, reverse=True)
+        return entries
+
+    def read(self, task_id: str) -> TaskEntry:
+        """One note from any of the three folders.
+
+        Raises ``TaskIdError`` for an id outside them, ``FileNotFoundError`` if missing and
+        ``NoteFormatError`` if it cannot be parsed.
+        """
+        path = checked_note_path(self._vault, task_id, tuple(FOLDERS.values()))
+        task = note.parse_note(task_id, _read(path))
+        folder = next(f for f, rel in FOLDERS.items() if task_id.startswith(rel + "/"))
+        return self._entry(task, folder)
+
+    def read_section(self, task_id: str, section: str) -> str | None:
+        """The text under ``## Plan`` or ``## Result`` as written, or ``None``."""
+        name = _section(section)
+        path = checked_note_path(self._vault, task_id, tuple(FOLDERS.values()))
+        return note.read_section(_read(path), name)
+
+    @property
+    def skipped(self) -> list[SkippedNote]:
+        """Notes the last ``list_tasks`` could not parse."""
+        return list(self._skipped)
+
+    def _entry(self, task: Task, folder: TaskFolder) -> TaskEntry:
+        mtime = (self._vault / task.id).stat().st_mtime
+        return TaskEntry(
+            task=task, folder=folder, updated=datetime.fromtimestamp(mtime).astimezone()
+        )
+
+
+def checked_note_path(vault: Path, task_id: str, folders: Sequence[str]) -> Path:
+    """The path of note ``task_id``, which must be ``<folder>/<name>.md`` for one of ``folders``.
+
+    Refuses ``..``, hidden names, subfolders and symlinks that resolve outside the folder, so an
+    untrusted id (e.g. from a monitoring URL) can never reach another file.
+    """
+    folder, _, name = task_id.rpartition("/")
+    if (
+        folder not in folders
+        or not name.endswith(".md")
+        or name.startswith(".")
+        or "\\" in name
+        or name in (".", "..")
+    ):
+        allowed = " or ".join(f"{f}/<name>.md" for f in folders)
+        raise TaskIdError(f"task id must be {allowed}: {task_id!r}")
+    path = vault / task_id
+    if path.resolve().parent != vault.resolve() / folder:
+        raise TaskIdError(f"task id resolves outside {folder}: {task_id!r}")
+    return path
+
+
+def _list_notes(vault: Path, folder: str) -> Iterator[str]:
+    """Vault-relative paths of ``*.md`` files directly in ``folder``, sorted."""
+    path = vault / folder
+    if not path.is_dir():
+        return
+    for child in sorted(path.iterdir()):
+        if child.suffix == ".md" and not child.name.startswith(".") and child.is_file():
+            yield f"{folder}/{child.name}"
+
+
+def _parse_or_skip(vault: Path, rel: str, skipped: list[SkippedNote]) -> Task | None:
+    try:
+        return note.parse_note(rel, _read(vault / rel))
+    except (note.NoteFormatError, UnicodeDecodeError) as e:
+        log.warning("skipping unreadable note %s: %s", rel, e)
+        skipped.append(SkippedNote(rel, str(e)))
+        return None
+
+
+def _read(path: Path) -> str:
+    with path.open(encoding="utf-8", newline="") as f:
+        return f.read()
 
 
 def _section(section: str) -> note.SectionName:
