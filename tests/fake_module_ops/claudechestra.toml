@@ -1,0 +1,26 @@
+[module]
+id = "ops"
+name = "claudechestra-ops"
+version = "0.1.0"
+core = ">=0.1,<0.2"
+description = "Fake module for the core end-to-end test"
+
+[requirements]
+system = []
+
+[settings]
+
+[[skills]]
+name = "say"
+entry = "tests.fake_module_ops.skills:Say"
+risk = "read"
+
+[[skills]]
+name = "wipe"
+entry = "tests.fake_module_ops.skills:Wipe"
+risk = "destructive"
+
+[[skills]]
+name = "wait"
+entry = "tests.fake_module_ops.skills:Wait"
+risk = "write"

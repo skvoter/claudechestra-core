@@ -1,0 +1,14 @@
+{
+  "id": "msg_01NoToolRecordedExample",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-opus-5-5",
+  "content": [
+    {"type": "thinking", "thinking": "", "signature": "sig-recorded-example"},
+    {"type": "text", "text": "No listed tool can convert video, so there is nothing to plan."}
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {"input_tokens": 790, "output_tokens": 41}
+}
