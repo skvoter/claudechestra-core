@@ -1,0 +1,12 @@
+# Built-in module shipped with the core. Bump `core` with the core's minor version.
+[module]
+id = "notes"
+name = "claudechestra-core"
+version = "0.1.0"
+core = ">=0.1,<0.2"
+description = "Built-in: write markdown notes into the vault KB (KB/notes/)"
+
+[[skills]]
+name = "write_note"
+entry = "claudechestra.notes.skills:WriteNote"
+risk = "write"
