@@ -46,6 +46,19 @@ class Task(_Model):
     """Owner feedback found under ``## Plan`` when re-planning."""
 
 
+TaskFolder = Literal["inbox", "tasks", "archive"]
+"""Where a task note lives: ``Agent/Inbox``, ``Agent/Tasks`` or ``Agent/Archive``."""
+
+
+class TaskEntry(_Model):
+    """A task note as listed by the read-only reader: the task, its folder, its last change."""
+
+    task: Task
+    folder: TaskFolder
+    updated: datetime
+    """The note file's modification time."""
+
+
 class StepPreview(_Model):
     """What a skill expects to produce and run for given inputs, shown in the plan."""
 
