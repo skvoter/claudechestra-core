@@ -218,3 +218,7 @@ def test_daemon_status_minimal_defaults() -> None:
 def test_daemon_status_rejects_unknown_fields() -> None:
     with pytest.raises(ValidationError):
         DaemonStatus.model_validate({**daemon_status().model_dump(), "vault": "/secret/path"})
+
+
+def test_task_held_kind_value() -> None:
+    assert EventKind("task_held") is EventKind.TASK_HELD
