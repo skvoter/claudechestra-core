@@ -114,8 +114,11 @@ class VaultSync:
         return self._checked(["status", "--porcelain", "--", path]).stdout == ""
 
     def head(self) -> str | None:
-        """The current ``HEAD`` SHA; ``None`` when there is no commit yet."""
-        proc = self._run(["rev-parse", "--verify", "-q", "HEAD"])
+        """The current ``HEAD`` SHA; ``None`` when there is no commit yet or git timed out."""
+        try:
+            proc = self._run(["rev-parse", "--verify", "-q", "HEAD"])
+        except subprocess.TimeoutExpired:
+            return None
         return proc.stdout.strip() if proc.returncode == 0 else None
 
     def changed_paths(self, old: str, new: str) -> list[str]:

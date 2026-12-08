@@ -484,3 +484,10 @@ def test_changed_paths_keeps_non_ascii_names_readable(vaults: Vaults) -> None:
     owner_commit(vaults.mac, "Notes/заметка.md", "x\n")
 
     assert VaultSync(vaults.mac).changed_paths(old, head(vaults.mac)) == ["Notes/заметка.md"]
+
+
+def test_head_is_none_when_git_times_out(vaults: Vaults) -> None:
+    def slow(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(["git", *args], 1)
+
+    assert VaultSync(vaults.mac, run=slow).head() is None
