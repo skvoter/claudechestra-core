@@ -113,6 +113,16 @@ class VaultSync:
             return False
         return self._checked(["status", "--porcelain", "--", path]).stdout == ""
 
+    def head(self) -> str | None:
+        """The current ``HEAD`` SHA; ``None`` when there is no commit yet."""
+        proc = self._run(["rev-parse", "--verify", "-q", "HEAD"])
+        return proc.stdout.strip() if proc.returncode == 0 else None
+
+    def changed_paths(self, old: str, new: str) -> list[str]:
+        """Vault-relative paths that differ between two commits, sorted. Raises ``GitError``."""
+        proc = self._checked(["diff", "--name-only", "-z", old, new])  # -z: names unquoted
+        return sorted(p for p in proc.stdout.split("\0") if p)
+
     def push(self) -> SyncResult:
         """Plain `git push`. If the remote moved, report it; the next cycle pulls first."""
         try:
