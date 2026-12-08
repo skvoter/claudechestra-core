@@ -182,3 +182,15 @@ def test_orchestrator_fakes_conform_to_protocols() -> None:
     runner: Runner = FakeRunner()
     notifier: Notifier = FakeNotifier()
     assert all(x is not None for x in (store, planner, runner, notifier))
+
+
+def test_fake_namer_conforms_and_records_calls() -> None:
+    from claudechestra.interfaces import TaskNamer
+    from tests.fakes import FakeNamer
+
+    namer: TaskNamer = FakeNamer("skills-and-intro")
+
+    assert namer.suggest_slug("Title", "body") == "skills-and-intro"
+    assert isinstance(namer, FakeNamer) and namer.calls == [("Title", "body")]
+    with pytest.raises(RuntimeError):
+        FakeNamer(fail=True).suggest_slug("t", "b")

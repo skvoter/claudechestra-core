@@ -107,6 +107,21 @@ def _section(name: str) -> SectionName:
     raise ValueError(f"unknown section {name!r}")
 
 
+class FakeNamer:
+    """``TaskNamer`` that returns a fixed slug (or raises) and records each call."""
+
+    def __init__(self, slug: str = "slug", *, fail: bool = False) -> None:
+        self.slug = slug
+        self.fail = fail
+        self.calls: list[tuple[str, str]] = []
+
+    def suggest_slug(self, title: str, body: str) -> str:
+        self.calls.append((title, body))
+        if self.fail:
+            raise RuntimeError("namer unavailable")
+        return self.slug
+
+
 class FakePlanner:
     """`Planner` returning a plan built by `make(task, run_id)`, or raising `error`."""
 
