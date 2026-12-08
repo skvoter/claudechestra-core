@@ -35,9 +35,9 @@ from claudechestra.poller import CycleReport
 from claudechestra.status import StatusTracker
 from claudechestra.vault.git import SyncResult, VaultSync
 from claudechestra.vault.note import set_fields
-from tests.fakes import FakePlanner, FakeSecretStore
+from tests.fakes import FakeNamer, FakePlanner, FakeSecretStore
 from tests.gitrepo import Vaults, git, needs_git, owner_commit, phone_push, phone_read
-from tests.rundeps import FAKE, NOTE, OPS, make_config, make_deps, which_from
+from tests.rundeps import FAKE, NOTE, OPS, make_config, make_deps, picked, which_from
 
 # --- build_daemon: every component wired -------------------------------------------------
 
@@ -109,9 +109,29 @@ def test_cycle_events_are_recorded(tmp_path: Path, vaults: Vaults) -> None:
     daemon.run_cycle()
 
     events = [(e.kind, e.task_id) for e in recorded(tmp_path)]
-    assert (EventKind.TASK_PICKED_UP, "Agent/Tasks/echo.md") in events
-    assert (EventKind.TASK_PLANNED, "Agent/Tasks/echo.md") in events
+    assert (EventKind.TASK_PICKED_UP, picked()) in events
+    assert (EventKind.TASK_PLANNED, picked()) in events
     assert not (Path.cwd() / "~").exists()
+
+
+@needs_git
+def test_injected_namer_names_picked_up_tasks(tmp_path: Path, vaults: Vaults) -> None:
+    phone_push(vaults, "Agent/Inbox/echo.md", NOTE)
+    deps = make_deps(
+        tmp_path, namer=FakeNamer("echo-hello"), clock=lambda: datetime(2026, 12, 20, 12, 0)
+    )
+
+    build_daemon(make_config(tmp_path, vaults.mac), deps).run_cycle()
+
+    task = "Agent/Tasks/2026-12-20/0001-20261205-2110-echo-hello.md"
+    assert (vaults.mac / task).exists()
+    assert "status: planned" in (vaults.mac / task).read_text()
+
+
+def test_daemon_builds_without_key_when_planner_is_given(tmp_path: Path) -> None:
+    deps = make_deps(tmp_path, namer=None, secrets=FakeSecretStore())
+
+    assert isinstance(build_daemon(make_config(tmp_path, tmp_path / "vault"), deps), Daemon)
 
 
 def test_module_disabled_is_recorded(tmp_path: Path) -> None:
@@ -164,7 +184,7 @@ def test_status_shows_run_in_progress(tmp_path: Path, vaults: Vaults) -> None:
     daemon = build_daemon(config, deps)
     phone_push(vaults, "Agent/Inbox/wait.md", NOTE)
     daemon.run_cycle()  # planned
-    task = "Agent/Tasks/wait.md"
+    task = picked()
     phone_push(vaults, task, set_fields(phone_read(vaults, task), status=TaskStatus.APPROVED))
 
     cycle = threading.Thread(target=daemon.run_cycle, daemon=True)

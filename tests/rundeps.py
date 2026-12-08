@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import replace
+from datetime import datetime
 from importlib.metadata import EntryPoint
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from claudechestra.daemon import RunDeps
 from claudechestra.models import Plan, Step, Task
 from claudechestra.modules.loader import ENTRY_POINT_GROUP, Which
 from claudechestra.secrets import ANTHROPIC_API_KEY
-from tests.fakes import FakePlanner, FakeSecretStore
+from tests.fakes import FakeNamer, FakePlanner, FakeSecretStore
 
 FAKE = EntryPoint(name="fake", value="tests.fake_module:module", group=ENTRY_POINT_GROUP)
 OPS = EntryPoint(name="ops", value="tests.fake_module_ops:module", group=ENTRY_POINT_GROUP)
@@ -20,6 +21,11 @@ KEY = "sk-ant-daemon-test-secret"
 NOTE = (
     "---\nstatus: new\ncreated: 2026-12-05T21:10\nrun_id:\nplan_sha:\n---\n# Echo\n\nEcho hello.\n"
 )
+
+
+def picked(n: int = 1) -> str:
+    """Id of the n-th ``NOTE`` picked up today by a daemon from ``make_deps`` (slug ``echo``)."""
+    return f"Agent/Tasks/{datetime.now():%Y-%m-%d}/{n:04d}-20261205-2110-echo.md"
 
 
 def which_from(found: Mapping[str, str]) -> Which:
@@ -82,6 +88,7 @@ def make_deps(tmp_path: Path, **kw: object) -> RunDeps:
         env={},
         which=which_from({"fake-tool": "/opt/bin/fake-tool"}),
         planner=FakePlanner(echo_plan),
+        namer=FakeNamer("echo"),
         log_file=tmp_path / "logs" / "core.log",
     )
     return replace(deps, **kw)  # type: ignore[arg-type]

@@ -32,7 +32,14 @@ class Lifecycle:
     planner: FakePlanner
     deps: RunDeps
     output_root: Path
+    task: str
+    """Where the owner's ``Agent/Inbox/t.md`` lands on pickup (first number, the clock's day)."""
     _daemon: Daemon | None = field(default=None, init=False)
+
+    @property
+    def archived(self) -> str:
+        """Where ``task`` goes when archived: same day folder under ``Agent/Archive``."""
+        return self.task.replace("Agent/Tasks/", "Agent/Archive/", 1)
 
     def daemon(self) -> Daemon:
         """One long-lived daemon, like the launchd loop."""
@@ -105,4 +112,5 @@ def e2e(tmp_path: Path, vaults: Vaults, run_logging: None) -> Lifecycle:
         clock=clock,
         planner=planner,
     )
-    return Lifecycle(vaults, clock, planner, deps, output_root)
+    task = f"Agent/Tasks/{clock.now:%Y-%m-%d}/0001-20261205-2110-echo.md"
+    return Lifecycle(vaults, clock, planner, deps, output_root, task)
