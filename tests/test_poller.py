@@ -661,3 +661,18 @@ def test_changed_paths_failure_is_a_warning_not_a_crash(
 
     assert report.pull.ok
     assert any("bad object" in m for m in messages(caplog, logging.WARNING))
+
+
+def test_touched_but_unchanged_paths_log_nothing_to_commit(
+    w: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    write(w.mac, "Agent/Logs/x.md", "log\n")
+    w.sync_notes.add("Agent/Logs/x.md")
+    assert w.committer.commit("agent: first")
+    w.sync_notes.add("Agent/Logs/x.md")  # touched again, but unchanged
+
+    with caplog.at_level(logging.DEBUG, logger=POLLER):
+        assert not w.committer.commit("agent: second")
+
+    assert messages(caplog, logging.DEBUG) == ["nothing to commit"]
+    assert messages(caplog, logging.INFO) == []
