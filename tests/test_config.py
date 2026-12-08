@@ -221,3 +221,21 @@ def test_merge_does_not_mutate_inputs() -> None:
 
     assert defaults == DEFAULTS
     assert overrides == {"lufs": -14}
+
+
+def test_log_level_defaults_to_info(tmp_path: Path, home: Path) -> None:
+    assert load_config(write_config(tmp_path, 'vault = "~/Vault"\n'), home).log_level == "INFO"
+
+
+@pytest.mark.parametrize("level", ["DEBUG", "INFO", "WARNING"])
+def test_log_level_accepts_known_levels(tmp_path: Path, home: Path, level: str) -> None:
+    path = write_config(tmp_path, f'vault = "~/Vault"\nlog_level = "{level}"\n')
+
+    assert load_config(path, home).log_level == level
+
+
+def test_log_level_rejects_unknown(tmp_path: Path, home: Path) -> None:
+    path = write_config(tmp_path, 'vault = "~/Vault"\nlog_level = "TRACE"\n')
+
+    with pytest.raises(ConfigError, match="log_level"):
+        load_config(path, home)

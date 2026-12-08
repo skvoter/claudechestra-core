@@ -446,3 +446,48 @@ def test_module_never_force_pushes() -> None:
 
     assert "force" not in source.lower()
     assert '"+' not in source
+
+
+# --- head and changed paths (for cycle logging) -----------------------------
+
+
+def test_head_is_none_in_an_empty_repo(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q", "-b", "main")
+
+    assert VaultSync(tmp_path).head() is None
+
+
+def test_head_is_the_current_sha(vaults: Vaults) -> None:
+    assert VaultSync(vaults.mac).head() == head(vaults.mac)
+
+
+def test_changed_paths_lists_files_between_two_commits_sorted(vaults: Vaults) -> None:
+    old = head(vaults.mac)
+    write(vaults.mac, "Notes/b.md", "b\n")
+    write(vaults.mac, "Agent/Tasks/a.md", "a\n")
+    git(vaults.mac, "add", "-A")
+    git(vaults.mac, "commit", "-q", "-m", "two files")
+
+    assert VaultSync(vaults.mac).changed_paths(old, head(vaults.mac)) == [
+        "Agent/Tasks/a.md",
+        "Notes/b.md",
+    ]
+
+
+def test_changed_paths_raises_git_error_for_an_unknown_commit(vaults: Vaults) -> None:
+    with pytest.raises(GitError):
+        VaultSync(vaults.mac).changed_paths("0" * 40, head(vaults.mac))
+
+
+def test_changed_paths_keeps_non_ascii_names_readable(vaults: Vaults) -> None:
+    old = head(vaults.mac)
+    owner_commit(vaults.mac, "Notes/заметка.md", "x\n")
+
+    assert VaultSync(vaults.mac).changed_paths(old, head(vaults.mac)) == ["Notes/заметка.md"]
+
+
+def test_head_is_none_when_git_times_out(vaults: Vaults) -> None:
+    def slow(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(["git", *args], 1)
+
+    assert VaultSync(vaults.mac, run=slow).head() is None

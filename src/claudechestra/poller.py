@@ -9,6 +9,7 @@ sources: the task store, run logs and sync notes under ``Agent/``, and the KB no
 
 import logging
 import subprocess
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,6 +26,8 @@ STOP_FILE = "Agent/STOP.md"
 LOGS = "Agent/Logs"
 CHECKPOINT_MESSAGE = "agent: checkpoint before run"
 HELD_MESSAGE = "uncommitted changes; waiting for the owner to commit"
+MAX_LOGGED_PATHS = 10
+"""A pull that changed more paths logs the first ones and ``and N more``. [Guess]"""
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +94,7 @@ class AgentCommitter:
         paths = _merged(self._agent)
         kb_paths = _merged(self._kb)
         if not paths and not kb_paths:
+            log.debug("nothing to commit")
             return False
         try:
             committed = self._sync.commit(paths, message, kb_paths=kb_paths)
@@ -106,12 +110,18 @@ class AgentCommitter:
             return False
         for source in (*self._agent, *self._kb):
             source.reset_touched()
+        if committed:
+            log.info('committed "%s" (%d paths)', message, len(paths) + len(kb_paths))
+        else:
+            log.debug("nothing to commit")
         return committed
 
     def push(self) -> SyncResult:
         """Push; a failure is normal (the remote moved) and is retried after the next pull."""
         result = self._sync.push()
-        if not result.ok:
+        if result.ok:
+            log.debug("push ok")
+        else:
             log.info("push failed, retried next cycle: %s", result.error)
         return result
 
@@ -149,6 +159,7 @@ class Poller:
         notifier: Notifier,
         vault: Path,
         clock: Callable[[], datetime],
+        timer: Callable[[], float] = time.monotonic,
     ) -> None:
         self._sync = sync
         self._store = store
@@ -158,13 +169,17 @@ class Poller:
         self._notifier = notifier
         self._vault = vault
         self._clock = clock
+        self._timer = timer
         self._paused = False
         self._held: set[str] = set()
         """Task ids held last cycle, so each hold is reported once."""
 
     def run_cycle(self) -> CycleReport:
+        before, start = self._sync.head(), self._timer()
         pull = self._sync.pull()
-        if not pull.ok:
+        if pull.ok:
+            self._log_pull(before, self._timer() - start)
+        else:
             self._pull_failed(pull)
             return CycleReport(pull=pull, push=self._committer.push())
 
@@ -178,8 +193,12 @@ class Poller:
         failed: list[tuple[str, str]] = []
         changes: list[str] = []
         tasks = self._store.poll()
-        self._report_held(self._store.held)
+        held = self._store.held
+        _log_poll(tasks, held)
+        self._report_held(held)
         for task in tasks:
+            log.debug("handling %s (%s)", task.id, task.status.value)
+            start = self._timer()
             try:
                 self._handler.handle(task)
                 status = self._store.get(task.id).status
@@ -187,11 +206,15 @@ class Poller:
                 log.exception("handling %s failed", task.id)
                 failed.append((task.id, f"{type(e).__name__}: {e}"))
                 continue
+            took = self._timer() - start
+            log.debug("%s: %s -> %s (%.1fs)", task.id, task.status.value, status.value, took)
             handled.append(task.id)
             if status != task.status:
                 changes.append(f"{status.value} {Path(task.id).stem}")
 
         archived = self._store.archive(self._clock())
+        for task_id in archived:
+            log.info("archived %s", task_id)
         committed = self._committer.commit("agent: " + ("; ".join(changes) or "sync"))
         return CycleReport(
             pull=pull,
@@ -201,6 +224,22 @@ class Poller:
             committed=committed,
             push=self._committer.push(),
         )
+
+    def _log_pull(self, before: str | None, took: float) -> None:
+        """INFO with the changed paths when the pull moved ``HEAD``, else DEBUG; never raises."""
+        try:
+            after = self._sync.head()
+            if before is None or after is None or after == before:
+                log.debug("pull ok, nothing new (%.1fs)", took)
+                return
+            paths = self._sync.changed_paths(before, after)
+        except (GitError, subprocess.TimeoutExpired) as e:
+            log.warning("pull ok, but could not list what it changed: %s", e)
+            return
+        listed = ", ".join(paths[:MAX_LOGGED_PATHS])
+        if len(paths) > MAX_LOGGED_PATHS:
+            listed += f", and {len(paths) - MAX_LOGGED_PATHS} more"
+        log.info("pulled %s..%s (%.1fs): %s", before[:7], after[:7], took, listed)
 
     def _pull_failed(self, pull: SyncResult) -> None:
         kind = "conflict" if pull.conflict else "error"
@@ -244,6 +283,16 @@ class Poller:
         kind = EventKind.PAUSED if paused else EventKind.RESUMED
         message = f"{STOP_FILE} present" if paused else f"{STOP_FILE} removed"
         self._notifier.notify(Event(ts=self._clock(), kind=kind, message=message))
+
+
+def _log_poll(tasks: Sequence[Task], held: Sequence[str]) -> None:
+    """INFO when the poll found tasks or held notes, DEBUG when it found nothing."""
+    text = f"poll: {len(tasks)} tasks"
+    if tasks:
+        text += " (" + ", ".join(f"{Path(t.id).stem}={t.status.value}" for t in tasks) + ")"
+    if held:
+        text += f", {len(held)} held"
+    log.log(logging.INFO if tasks or held else logging.DEBUG, text)
 
 
 def _merged(sources: Sequence[TouchedPaths]) -> list[str]:

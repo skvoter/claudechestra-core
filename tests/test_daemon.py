@@ -329,6 +329,60 @@ def test_a_failing_cycle_is_logged_and_the_loop_goes_on(
     assert any("boom" in (r.exc_text or "") or r.exc_info for r in caplog.records)
 
 
+class Ticker:
+    """A timer that moves 1.5 s on every read: each cycle takes exactly 1.5 s."""
+
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        self.t += 1.5
+        return self.t
+
+
+def test_summary_line_counts_cycles_and_time(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    daemon = Daemon(
+        sync=no_rebase_sync(tmp_path),
+        poller=CountingPoller(),
+        poll_interval_s=0,
+        status=tracker_for(tmp_path),
+        timer=Ticker(),
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="claudechestra.daemon"):
+        daemon.run_cycle()
+        daemon.run_cycle()
+
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines[0] == "cycle 1 started"
+    assert lines[1].startswith("cycle 1 done in 1.5s: pull=ok paused=False handled=0")
+    assert lines[2] == "cycle 2 started"
+    assert lines[3].startswith("cycle 2 done in 1.5s: ")
+    assert [r.levelno for r in caplog.records] == [logging.DEBUG, logging.INFO] * 2
+
+
+def test_run_forever_logs_the_sleep(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    stop = threading.Event()
+
+    def stop_after_two(n: int) -> None:
+        if n == 2:
+            stop.set()
+
+    daemon = Daemon(
+        sync=no_rebase_sync(tmp_path),
+        poller=CountingPoller(stop_after_two),
+        poll_interval_s=0,
+        status=tracker_for(tmp_path),
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="claudechestra.daemon"):
+        daemon.run_forever(stop)
+
+    assert "sleeping 0 s" in [r.getMessage() for r in caplog.records]
+
+
 def _wait_for(condition: Callable[[], bool], timeout: float = 5) -> None:
     deadline = time.monotonic() + timeout
     while not condition():
@@ -342,8 +396,10 @@ def _wait_for(condition: Callable[[], bool], timeout: float = 5) -> None:
 @pytest.fixture
 def clean_logging() -> Iterator[list[logging.Handler]]:
     handlers: list[logging.Handler] = []
-    yield handlers
     logger = logging.getLogger("claudechestra")
+    level = logger.level
+    yield handlers
+    logger.setLevel(level)
     for handler in handlers:
         logger.removeHandler(handler)
         handler.close()
@@ -369,6 +425,15 @@ def test_configure_logging_adds_stderr_when_asked(
     clean_logging += configure_logging(tmp_path / "core.log", stderr=True)
 
     assert len(clean_logging) == 2
+
+
+def test_configure_logging_level(tmp_path: Path, clean_logging: list[logging.Handler]) -> None:
+    logger = logging.getLogger("claudechestra")
+
+    clean_logging += configure_logging(tmp_path / "a.log", stderr=False)
+    assert logger.level == logging.INFO
+    clean_logging += configure_logging(tmp_path / "b.log", stderr=False, level="DEBUG")
+    assert logger.level == logging.DEBUG
 
 
 def test_stop_handlers_set_the_event_and_restore() -> None:

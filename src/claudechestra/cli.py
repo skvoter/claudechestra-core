@@ -81,7 +81,9 @@ def run(
     except ConfigError as e:
         typer.echo(f"claudechestra run: {e}", err=True)
         raise typer.Exit(1) from None
-    configure_logging(deps.resolved_log_file(), stderr=sys.stderr.isatty())
+    configure_logging(
+        deps.resolved_log_file(), stderr=sys.stderr.isatty(), level=core_config.log_level
+    )
     try:
         daemon = build_daemon(core_config, deps)
     except Exception as e:

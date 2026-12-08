@@ -1,9 +1,11 @@
 """Poll cycle and kill switch on real git repos: a bare remote, the "mac" and the "phone"."""
 
+import logging
 import os
 import shutil
+import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -21,7 +23,7 @@ from claudechestra.poller import (
     TaskHandler,
     TouchedPaths,
 )
-from claudechestra.vault.git import VaultSync
+from claudechestra.vault.git import VaultSync, run_git
 from claudechestra.vault.note import set_fields
 from claudechestra.vault.store import MarkdownTaskStore
 from tests.fakes import FakeNotifier, FakePlanner, FakeRunner
@@ -105,8 +107,24 @@ class World:
         return self.poller.run_cycle()
 
 
-def make_world(vaults: Vaults, tmp_path: Path, extra_agent: TouchedPaths | None = None) -> World:
-    sync = VaultSync(vaults.mac)
+class Ticker:
+    """A timer that moves 0.5 s on every read, so each logged duration is exactly 0.5s."""
+
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        self.t += 0.5
+        return self.t
+
+
+def make_world(
+    vaults: Vaults,
+    tmp_path: Path,
+    extra_agent: TouchedPaths | None = None,
+    sync: VaultSync | None = None,
+) -> World:
+    sync = sync or VaultSync(vaults.mac)
     store = MarkdownTaskStore(vaults.mac, now, is_committed=sync.is_committed)
     notifier = FakeNotifier()
     run_logs, kb_writes, sync_notes = RecordedPaths(), RecordedPaths(), RecordedPaths()
@@ -137,6 +155,7 @@ def make_world(vaults: Vaults, tmp_path: Path, extra_agent: TouchedPaths | None 
         notifier=notifier,
         vault=vaults.mac,
         clock=now,
+        timer=Ticker(),
     )
     return World(
         vaults=vaults,
@@ -506,3 +525,154 @@ def test_task_held_is_emitted_once_per_hold(w: World) -> None:
     w.cycle()
 
     assert len([e for e in w.notifier.events if e.kind is EventKind.TASK_HELD]) == 2
+
+
+# --- logging --------------------------------------------------------------------------------
+
+POLLER = "claudechestra.poller"
+
+
+def messages(caplog: pytest.LogCaptureFixture, level: int) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == POLLER and r.levelno == level]
+
+
+def short(repo: Path) -> str:
+    return git(repo, "rev-parse", "--short=7", "HEAD")
+
+
+def test_idle_cycle_logs_nothing_at_info(w: World, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG, logger=POLLER):
+        w.cycle()
+
+    assert messages(caplog, logging.INFO) == []
+    assert messages(caplog, logging.DEBUG) == [
+        "pull ok, nothing new (0.5s)",
+        "poll: 0 tasks",
+        "nothing to commit",
+        "push ok",
+    ]
+
+
+def test_pull_that_moves_head_logs_shas_and_paths(
+    w: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    old = short(w.mac)
+    phone_push(w, "Notes/n.md", "note\n")
+
+    with caplog.at_level(logging.INFO, logger=POLLER):
+        w.cycle()
+
+    assert messages(caplog, logging.INFO) == [f"pulled {old}..{short(w.mac)} (0.5s): Notes/n.md"]
+
+
+def test_pull_with_many_paths_lists_ten_and_the_rest(
+    w: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    git(w.phone, "pull", "-q", "--rebase")
+    for i in range(12):
+        write(w.phone, f"Notes/n{i:02}.md", "note\n")
+    git(w.phone, "add", "-A")
+    git(w.phone, "commit", "-q", "-m", "many")
+    git(w.phone, "push", "-q")
+
+    with caplog.at_level(logging.INFO, logger=POLLER):
+        w.cycle()
+
+    listed = ", ".join(f"Notes/n{i:02}.md" for i in range(10))
+    assert messages(caplog, logging.INFO)[0].endswith(f"(0.5s): {listed}, and 2 more")
+
+
+def test_cycle_with_a_new_task_logs_poll_and_commit(
+    w: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    phone_push(w, "Agent/Inbox/x.md", NOTE)
+
+    with caplog.at_level(logging.DEBUG, logger=POLLER):
+        w.cycle()
+
+    info = messages(caplog, logging.INFO)
+    assert "poll: 1 tasks (x=new)" in info
+    assert any(m.startswith('committed "agent: planned x" (') for m in info)
+    debug = messages(caplog, logging.DEBUG)
+    assert "handling Agent/Tasks/x.md (new)" in debug
+    assert "Agent/Tasks/x.md: new -> planned (0.5s)" in debug
+
+
+def test_held_note_shows_in_the_poll_line(w: World, caplog: pytest.LogCaptureFixture) -> None:
+    phone_push(w, "Agent/Inbox/x.md", NOTE)
+    w.cycle()
+    rel = "Agent/Tasks/x.md"
+    (w.mac / rel).write_text(set_fields((w.mac / rel).read_text(), status=TaskStatus.APPROVED))
+
+    with caplog.at_level(logging.INFO, logger=POLLER):
+        w.cycle()
+
+    assert "poll: 0 tasks, 1 held" in messages(caplog, logging.INFO)
+
+
+def test_archive_is_logged(w: World, caplog: pytest.LogCaptureFixture) -> None:
+    phone_push(w, "Agent/Tasks/old.md", DONE_NOTE)
+    assert w.sync.pull().ok
+    eight_days_ago = time.time() - 8 * 86400
+    os.utime(w.mac / "Agent/Tasks/old.md", (eight_days_ago, eight_days_ago))
+
+    with caplog.at_level(logging.INFO, logger=POLLER):
+        w.cycle()
+
+    assert "archived Agent/Archive/old.md" in messages(caplog, logging.INFO)
+
+
+def test_failing_handler_logs_handling_once(w: World, caplog: pytest.LogCaptureFixture) -> None:
+    phone_push(w, "Agent/Inbox/x.md", NOTE)
+    w.handler.raise_for = {"Agent/Tasks/x.md"}
+
+    with caplog.at_level(logging.DEBUG, logger=POLLER):
+        w.cycle()
+
+    assert messages(caplog, logging.DEBUG).count("handling Agent/Tasks/x.md (new)") == 1
+    assert messages(caplog, logging.ERROR) == ["handling Agent/Tasks/x.md failed"]
+
+
+def test_logs_never_contain_note_text(w: World, caplog: pytest.LogCaptureFixture) -> None:
+    marker = "SECRET-MARKER-31"
+    phone_push(w, "Agent/Inbox/x.md", NOTE.replace("Do something.", f"Do {marker}."))
+
+    with caplog.at_level(logging.DEBUG, logger="claudechestra"):
+        w.cycle()
+
+    assert "Agent/Tasks/x.md" in caplog.text
+    assert marker not in caplog.text
+    assert "Write a file." not in caplog.text  # the plan summary
+
+
+def test_changed_paths_failure_is_a_warning_not_a_crash(
+    vaults: Vaults, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def no_diff(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if args[:1] == ["diff"]:
+            return subprocess.CompletedProcess(list(args), 128, "", "fatal: bad object")
+        return run_git(vaults.mac, args)
+
+    w = make_world(vaults, tmp_path, sync=VaultSync(vaults.mac, run=no_diff))
+    phone_push(w, "Notes/n.md", "note\n")
+
+    with caplog.at_level(logging.INFO, logger=POLLER):
+        report = w.cycle()
+
+    assert report.pull.ok
+    assert any("bad object" in m for m in messages(caplog, logging.WARNING))
+
+
+def test_touched_but_unchanged_paths_log_nothing_to_commit(
+    w: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    write(w.mac, "Agent/Logs/x.md", "log\n")
+    w.sync_notes.add("Agent/Logs/x.md")
+    assert w.committer.commit("agent: first")
+    w.sync_notes.add("Agent/Logs/x.md")  # touched again, but unchanged
+
+    with caplog.at_level(logging.DEBUG, logger=POLLER):
+        assert not w.committer.commit("agent: second")
+
+    assert messages(caplog, logging.DEBUG) == ["nothing to commit"]
+    assert messages(caplog, logging.INFO) == []

@@ -5,7 +5,7 @@ import tomllib
 from collections.abc import Mapping
 from itertools import pairwise
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
 
@@ -39,6 +39,8 @@ class CoreConfig(BaseModel):
     )
     run_timeout_s: int = Field(default=1800, gt=0)
     planner_model: str = DEFAULT_PLANNER_MODEL
+    log_level: Literal["DEBUG", "INFO", "WARNING"] = "INFO"
+    """Level of the daemon log; ``DEBUG`` traces every step of each cycle."""
     enabled_modules: list[str] = Field(default_factory=list)
     modules: dict[str, dict[str, Any]] = Field(default_factory=dict)
     monitoring: dict[str, Any] = Field(default_factory=dict)
