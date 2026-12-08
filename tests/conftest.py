@@ -47,10 +47,11 @@ def _identify(repo: Path, name: str) -> None:
 
 @pytest.fixture
 def run_logging() -> Iterator[None]:
-    """`run` adds handlers to the `claudechestra` logger; remove them after each test."""
+    """`run` adds handlers to the `claudechestra` logger and sets its level; undo both."""
     logger = logging.getLogger("claudechestra")
-    before = list(logger.handlers)
+    before, level = list(logger.handlers), logger.level
     yield
+    logger.setLevel(level)
     for handler in logger.handlers[:]:
         if handler not in before:
             logger.removeHandler(handler)

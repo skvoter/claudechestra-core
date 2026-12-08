@@ -100,9 +100,25 @@ def test_run_once_plans_a_task_and_exits_zero(tmp_path: Path, vaults: Vaults) ->
     assert result.exit_code == 0, result.output
     assert "status: planned" in (vaults.mac / "Agent/Tasks/echo.md").read_text()
     log_text = deps.resolved_log_file().read_text()
-    assert "cycle:" in log_text
+    assert "cycle 1 done in" in log_text
+    assert " DEBUG " not in log_text
     assert DAEMON_KEY not in log_text
     assert DAEMON_KEY not in result.output
+
+
+@needs_git
+@pytest.mark.usefixtures("run_logging")
+def test_run_once_with_debug_level_writes_debug_lines(tmp_path: Path, vaults: Vaults) -> None:
+    deps = run_deps(tmp_path, vaults)
+    with deps.config_path.open("a") as f:
+        f.write('log_level = "DEBUG"\n')
+
+    result = runner.invoke(app, ["run", "--once"], obj=deps)
+
+    assert result.exit_code == 0, result.output
+    log_text = deps.resolved_log_file().read_text()
+    assert " DEBUG claudechestra.daemon: cycle 1 started" in log_text
+    assert " DEBUG claudechestra.poller: poll: 0 tasks" in log_text
 
 
 @needs_git
