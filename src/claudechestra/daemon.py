@@ -15,6 +15,7 @@ import shutil
 import signal
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -99,12 +100,20 @@ class Cycle(Protocol):
 
 class Daemon:
     def __init__(
-        self, *, sync: VaultSync, poller: Cycle, poll_interval_s: float, status: StatusTracker
+        self,
+        *,
+        sync: VaultSync,
+        poller: Cycle,
+        poll_interval_s: float,
+        status: StatusTracker,
+        timer: Callable[[], float] = time.monotonic,
     ) -> None:
         self._sync = sync
         self._poller = poller
         self._interval = poll_interval_s
         self._status = status
+        self._timer = timer
+        self._cycles = 0
 
     def startup(self) -> None:
         """Write the first status; abort a rebase a crash left in progress, so a pull can work."""
@@ -113,10 +122,17 @@ class Daemon:
             log.warning("aborted a stale rebase in the vault")
 
     def run_cycle(self) -> CycleReport:
+        self._cycles += 1
+        log.debug("cycle %d started", self._cycles)
+        start = self._timer()
         report = self._poller.run_cycle()
+        took = self._timer() - start
         self._status.cycle_done(report)
         log.info(
-            "cycle: pull=%s paused=%s handled=%d failed=%d archived=%d committed=%s push=%s",
+            "cycle %d done in %.1fs: pull=%s paused=%s handled=%d failed=%d archived=%d"
+            " committed=%s push=%s",
+            self._cycles,
+            took,
             "ok" if report.pull.ok else "failed",
             report.paused,
             len(report.handled),
@@ -139,6 +155,8 @@ class Daemon:
                     self.run_cycle()
                 except Exception:
                     log.exception("poll cycle failed; trying again next cycle")
+                if not stop.is_set():
+                    log.debug("sleeping %g s", self._interval)
                 stop.wait(self._interval)
         finally:
             stop.set()
@@ -249,8 +267,13 @@ def _report_modules(
         notifier.notify(Event(ts=clock(), kind=EventKind.MODULE_DISABLED, message=problem))
 
 
-def configure_logging(log_file: Path, *, stderr: bool) -> list[logging.Handler]:
-    """Log the ``claudechestra`` loggers to a rotating file (and stderr); returns the handlers."""
+def configure_logging(
+    log_file: Path, *, stderr: bool, level: str = "INFO"
+) -> list[logging.Handler]:
+    """Log the ``claudechestra`` loggers at ``level`` to a rotating file (and stderr).
+
+    Returns the handlers.
+    """
     log_file.parent.mkdir(parents=True, exist_ok=True)
     handlers: list[logging.Handler] = [
         RotatingFileHandler(
@@ -260,7 +283,7 @@ def configure_logging(log_file: Path, *, stderr: bool) -> list[logging.Handler]:
     if stderr:
         handlers.append(logging.StreamHandler(sys.stderr))
     logger = logging.getLogger("claudechestra")
-    logger.setLevel(logging.INFO)
+    logger.setLevel(level)
     formatter = logging.Formatter(LOG_FORMAT)
     for handler in handlers:
         handler.setFormatter(formatter)
