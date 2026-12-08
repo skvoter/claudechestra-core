@@ -237,8 +237,7 @@ def test_plain_inbox_note_logs_pickup(
     assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
         (
             "INFO",
-            "inbox note Agent/Inbox/init.md had no frontmatter; "
-            "picked up as Agent/Tasks/init.md",
+            "inbox note Agent/Inbox/init.md had no frontmatter; picked up as Agent/Tasks/init.md",
         )
     ]
 
