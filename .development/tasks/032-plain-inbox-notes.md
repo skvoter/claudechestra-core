@@ -35,7 +35,7 @@ Where to add the frontmatter:
 
 Only "no frontmatter at all" counts as a plain note. A note that starts with `---` but has bad YAML, an unclosed block or invalid fields is still an owner mistake: it stays skipped with a warning, as it does today. Guessing at the owner's intent there could run something they didn't mean.
 
-`created` comes from the store's injected clock, not from the git commit time or the file mtime. The store stays git-unaware (019), and the clock is already injected and faked in tests. [Guess]
+`created` comes from the store's injected clock, not from the git commit time or the file mtime. The store stays git-unaware (019), and the clock is already injected and faked in tests. (Decided, see Decisions.)
 
 ## Implementation
 
@@ -128,7 +128,9 @@ The new task in `Agent/Tasks/` is then returned by the same `poll()`. It is in `
 - Telegram `/new` writing plain notes (a later module task can rely on this).
 - Inbox notes in subfolders, or non-`.md` files.
 
-## Open questions
+## Decisions
 
-- Should the planner be told that a task came from a plain note (e.g. so it can ask for missing inputs)? Recommendation: no. The body is the request either way.
-- Should `created` use the commit time of the owner's note instead of pickup time? It is more accurate when the agent was offline for a while, but it makes the store git-aware or adds a second injected predicate. Recommendation: pickup time now. Revisit if the archive or the reports need the real creation time.
+Both were open questions; the owner took the recommendation for each.
+
+- The planner is not told that a task came from a plain note. The body is the request either way, so nothing in the planner changes.
+- `created` is the pickup time from the store's clock, not the commit time of the owner's note. That keeps the store git-unaware. Revisit if the archive or the reports need the real creation time.
