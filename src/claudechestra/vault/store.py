@@ -7,6 +7,9 @@ notes may be acted on. An uncommitted inbox note waits in the Inbox; a task note
 changes the agent did not make itself is *held* (not returned, not archived) until the owner
 commits it, so the agent never commits the owner's edits under its own name.
 
+An inbox note without frontmatter is a plain request: on pickup it is written to ``Agent/Tasks/``
+with ``status: new`` and ``created`` (the pickup time) added in front of the owner's text.
+
 ``MarkdownTaskReader`` is the read-only view for monitoring: it lists and reads notes in all three
 folders and has no way to change them.
 """
@@ -78,13 +81,7 @@ class MarkdownTaskStore:
         self._skipped = []
         self._held = []
         for rel in _list_notes(self._vault, INBOX):
-            task = self._parse(rel)
-            if task is None or task.status is not TaskStatus.NEW:
-                continue
-            if self._is_committed(rel):
-                self._move(rel, TASKS)
-            else:
-                log.debug("inbox note %s waits until the owner commits it", rel)
+            self._pick_up(rel)
         tasks = []
         for rel in _list_notes(self._vault, TASKS):
             task = self._parse(rel)
@@ -161,6 +158,30 @@ class MarkdownTaskStore:
 
     # --- internals -------------------------------------------------------------------------
 
+    def _pick_up(self, rel: str) -> None:
+        """Move a committed inbox request to ``Agent/Tasks/``; a plain note gains frontmatter."""
+        text = _read_or_skip(self._vault, rel, self._skipped)
+        if text is None:
+            return
+        plain = not note.has_frontmatter(text)
+        if plain and not text.strip():
+            return
+        if not plain:
+            task = _parse_text_or_skip(rel, text, self._skipped)
+            if task is None or task.status is not TaskStatus.NEW:
+                return
+        if not self._is_committed(rel):
+            log.debug("inbox note %s waits until the owner commits it", rel)
+        elif plain:
+            target = self._free_target(TASKS, rel)
+            _atomic_write(self._vault / target, note.add_frontmatter(text, created=self._clock()))
+            (self._vault / rel).unlink()
+            self._touch(rel)
+            self._touch(target)
+            log.info("inbox note %s had no frontmatter; picked up as %s", rel, target)
+        else:
+            self._move(rel, TASKS)
+
     def _settled(self, rel: str) -> bool:
         """Committed, or changed only by the agent itself (e.g. after a failed commit)."""
         return rel in self._touched or self._is_committed(rel)
@@ -176,20 +197,19 @@ class MarkdownTaskStore:
         path = self._vault / task_id
         if path.is_file() and _read(path) == text:
             return
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(text.encode("utf-8"))
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        _atomic_write(path, text)
         self._touch(task_id)
 
     def _move(self, rel: str, folder: str) -> str:
         """Move a note into ``folder`` without overwriting; return its new vault-relative path."""
+        target = self._free_target(folder, rel)
+        os.rename(self._vault / rel, self._vault / target)
+        self._touch(rel)
+        self._touch(target)
+        return target
+
+    def _free_target(self, folder: str, rel: str) -> str:
+        """``<folder>/<name>.md`` for note ``rel``, or ``<name>-2.md``, ... if that is taken."""
         (self._vault / folder).mkdir(parents=True, exist_ok=True)
         name = Path(rel)
         target = f"{folder}/{name.name}"
@@ -197,9 +217,6 @@ class MarkdownTaskStore:
         while (self._vault / target).exists():
             target = f"{folder}/{name.stem}-{n}{name.suffix}"
             n += 1
-        os.rename(self._vault / rel, self._vault / target)
-        self._touch(rel)
-        self._touch(target)
         return target
 
     def _touch(self, rel: str) -> None:
@@ -299,12 +316,43 @@ def _list_notes(vault: Path, folder: str) -> Iterator[str]:
 
 
 def _parse_or_skip(vault: Path, rel: str, skipped: list[SkippedNote]) -> Task | None:
+    text = _read_or_skip(vault, rel, skipped)
+    return None if text is None else _parse_text_or_skip(rel, text, skipped)
+
+
+def _read_or_skip(vault: Path, rel: str, skipped: list[SkippedNote]) -> str | None:
     try:
-        return note.parse_note(rel, _read(vault / rel))
-    except (note.NoteFormatError, UnicodeDecodeError) as e:
-        log.warning("skipping unreadable note %s: %s", rel, e)
-        skipped.append(SkippedNote(rel, str(e)))
+        return _read(vault / rel)
+    except UnicodeDecodeError as e:
+        _skip(rel, e, skipped)
         return None
+
+
+def _parse_text_or_skip(rel: str, text: str, skipped: list[SkippedNote]) -> Task | None:
+    try:
+        return note.parse_note(rel, text)
+    except note.NoteFormatError as e:
+        _skip(rel, e, skipped)
+        return None
+
+
+def _skip(rel: str, error: Exception, skipped: list[SkippedNote]) -> None:
+    log.warning("skipping unreadable note %s: %s", rel, error)
+    skipped.append(SkippedNote(rel, str(error)))
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` via a temp file in the same folder and a rename."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _read(path: Path) -> str:

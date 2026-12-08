@@ -87,8 +87,15 @@ def test_inbox_subfolders_dotfiles_and_non_md_ignored(
     assert not (vault / "Agent/Tasks").exists() or list((vault / "Agent/Tasks").iterdir()) == []
 
 
-def test_corrupt_inbox_note_stays_in_inbox(vault: Path, store: MarkdownTaskStore) -> None:
-    put(vault, "Agent/Inbox/bad.md", "no frontmatter\n")
+@pytest.mark.parametrize(
+    "text",
+    ["---\nstatus: [\n---\n", "---\nstatus: new\n", "---\nstatus: new\n---\nno created\n"],
+    ids=["bad-yaml", "unclosed", "invalid-fields"],
+)
+def test_corrupt_inbox_note_stays_in_inbox(
+    vault: Path, store: MarkdownTaskStore, text: str
+) -> None:
+    put(vault, "Agent/Inbox/bad.md", text)
 
     assert store.poll() == []
     assert (vault / "Agent/Inbox/bad.md").exists()
@@ -133,8 +140,9 @@ def test_waiting_inbox_note_picked_up_once_committed(vault: Path) -> None:
 def test_predicate_asked_only_for_new_inbox_notes(vault: Path) -> None:
     vault.mkdir()
     put(vault, "Agent/Inbox/approved.md", note_text("approved"))
-    put(vault, "Agent/Inbox/bad.md", "nope\n")
+    put(vault, "Agent/Inbox/bad.md", "---\nstatus: [\n---\n")
     put(vault, "Agent/Inbox/new.md", note_text("new"))
+    put(vault, "Agent/Inbox/plain.md", "a request\n")
     asked: list[str] = []
 
     def is_committed(rel: str) -> bool:
@@ -143,7 +151,95 @@ def test_predicate_asked_only_for_new_inbox_notes(vault: Path) -> None:
 
     MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=is_committed).poll()
 
-    assert asked == ["Agent/Inbox/new.md"]
+    assert asked == ["Agent/Inbox/new.md", "Agent/Inbox/plain.md"]
+
+
+# --- plain inbox notes (no frontmatter) ---------------------------------------------------
+
+
+def test_plain_inbox_note_becomes_new_task(vault: Path, store: MarkdownTaskStore) -> None:
+    put(vault, "Agent/Inbox/init.md", "tell me what skills do you have\n")
+
+    tasks = store.poll()
+
+    assert [(t.id, t.status, t.created) for t in tasks] == [
+        ("Agent/Tasks/init.md", TaskStatus.NEW, NOW)
+    ]
+    assert tasks[0].body == "tell me what skills do you have"
+    assert not (vault / "Agent/Inbox/init.md").exists()
+    assert store.touched_paths() == ["Agent/Inbox/init.md", "Agent/Tasks/init.md"]
+    assert store.skipped == []
+
+
+def test_plain_inbox_note_text_is_kept(vault: Path, store: MarkdownTaskStore) -> None:
+    text = "# Master it\r\n\r\nLoud, please.  \r\n"
+    put(vault, "Agent/Inbox/m.md", text)
+
+    store.poll()
+
+    assert read(vault / "Agent/Tasks/m.md") == note.add_frontmatter(text, created=NOW)
+    assert not list((vault / "Agent/Tasks").glob(".*"))
+
+
+def test_plain_inbox_note_clash_gets_suffix(vault: Path, store: MarkdownTaskStore) -> None:
+    existing = put(vault, "Agent/Tasks/init.md", note_text("done"))
+    put(vault, "Agent/Inbox/init.md", "again\n")
+
+    store.poll()
+
+    assert read(existing) == note_text("done")
+    assert read(vault / "Agent/Tasks/init-2.md").endswith("---\nagain\n")
+    assert store.touched_paths() == ["Agent/Inbox/init.md", "Agent/Tasks/init-2.md"]
+
+
+def test_uncommitted_plain_inbox_note_waits(vault: Path) -> None:
+    vault.mkdir()
+    put(vault, "Agent/Inbox/init.md", "hello\n")
+    committed: set[str] = set()
+    store = MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=committed.__contains__)
+
+    assert store.poll() == []
+    assert (vault / "Agent/Inbox/init.md").exists()
+    assert store.touched_paths() == []
+    assert store.skipped == []
+
+    committed.add("Agent/Inbox/init.md")
+
+    assert [t.id for t in store.poll()] == ["Agent/Tasks/init.md"]
+
+
+def test_blank_plain_inbox_note_is_ignored(vault: Path, store: MarkdownTaskStore) -> None:
+    put(vault, "Agent/Inbox/empty.md", "\n  \n")
+
+    assert store.poll() == []
+    assert (vault / "Agent/Inbox/empty.md").exists()
+    assert store.touched_paths() == []
+    assert store.skipped == []
+
+
+def test_undecodable_inbox_note_is_skipped(vault: Path, store: MarkdownTaskStore) -> None:
+    vault.joinpath("Agent/Inbox").mkdir(parents=True)
+    (vault / "Agent/Inbox/bin.md").write_bytes(b"\xff\xfe not text\n")
+
+    assert store.poll() == []
+    assert (vault / "Agent/Inbox/bin.md").exists()
+    assert [s.path for s in store.skipped] == ["Agent/Inbox/bin.md"]
+
+
+def test_plain_inbox_note_logs_pickup(
+    vault: Path, store: MarkdownTaskStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    put(vault, "Agent/Inbox/init.md", "hi\n")
+
+    with caplog.at_level(logging.INFO, logger="claudechestra.vault.store"):
+        store.poll()
+
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        (
+            "INFO",
+            "inbox note Agent/Inbox/init.md had no frontmatter; picked up as Agent/Tasks/init.md",
+        )
+    ]
 
 
 def test_poll_returns_actionable_statuses_only(vault: Path, store: MarkdownTaskStore) -> None:

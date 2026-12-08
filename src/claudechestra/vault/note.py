@@ -5,6 +5,7 @@ sections; every other byte of the note is kept as the owner wrote it, line endin
 """
 
 import re
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
@@ -35,6 +36,26 @@ _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 
 
 # --- public API ---------------------------------------------------------------------------
+
+
+def has_frontmatter(text: str) -> bool:
+    """True when the note opens with a ``---`` line (a BOM before it is allowed)."""
+    first = _split_lines(text)[:1]
+    return bool(first) and _bare(first[0]).removeprefix("\ufeff").rstrip() == "---"
+
+
+def add_frontmatter(text: str, *, created: datetime) -> str:
+    """Turn a plain note (no frontmatter) into a ``new`` task note created at ``created``.
+
+    ``created`` is written as local wall time to the minute (the template's format). The owner's
+    text follows unchanged, except that a leading BOM is dropped; line endings are kept.
+    """
+    if has_frontmatter(text):
+        raise ValueError("note already has frontmatter")
+    nl = _newline(text)
+    stamp = created.astimezone().strftime("%Y-%m-%dT%H:%M")
+    block = nl.join(["---", "status: new", f"created: {stamp}", "---", ""])
+    return block + text.removeprefix("\ufeff")
 
 
 def parse_note(task_id: str, text: str) -> Task:
@@ -173,9 +194,9 @@ def _bare(line: str) -> str:
 
 def _frontmatter_bounds(text: str) -> tuple[list[str], int]:
     """Return the note's lines and the index of the closing frontmatter delimiter."""
-    lines = _split_lines(text)
-    if not lines or _bare(lines[0]).removeprefix("﻿").rstrip() != "---":
+    if not has_frontmatter(text):
         raise NoteFormatError("note has no frontmatter")
+    lines = _split_lines(text)
     for i in range(1, len(lines)):
         if _bare(lines[i]).rstrip() in ("---", "..."):
             return lines, i

@@ -1,5 +1,5 @@
 import difflib
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -9,6 +9,8 @@ from claudechestra.vault.note import (
     PLAN_END,
     PLAN_START,
     NoteFormatError,
+    add_frontmatter,
+    has_frontmatter,
     parse_note,
     read_section,
     replace_section,
@@ -327,3 +329,86 @@ def test_replace_section_allows_fenced_headings() -> None:
 
     assert read_section(after, "Plan") == content + "\n\n"
     assert read_section(after, "Result") == "<!-- agent writes outputs, links, errors -->\n"
+
+
+# --- plain notes: has_frontmatter / add_frontmatter -----------------------------------------
+
+CREATED = datetime(2026, 12, 20, 12, 0)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("---\nstatus: new\n---\n", True),
+        ("\ufeff---\nstatus: new\n---\n", True),
+        ("--- \nstatus: new\n---\n", True),
+        ("---\r\nstatus: new\r\n---\r\n", True),
+        ("plain text\n", False),
+        ("", False),
+        ("# Title\n---\n", False),
+    ],
+)
+def test_has_frontmatter(text: str, expected: bool) -> None:
+    assert has_frontmatter(text) is expected
+
+
+def test_add_frontmatter_makes_a_new_task() -> None:
+    task = parse_note(
+        "Agent/Tasks/init.md", add_frontmatter("tell me about yourself\n", created=CREATED)
+    )
+
+    assert task.status is TaskStatus.NEW
+    assert task.created == CREATED
+    assert task.body == "tell me about yourself"
+    assert task.title == "init"
+
+
+def test_add_frontmatter_keeps_text_byte_for_byte() -> None:
+    text = "tell me  about\n\n  yourself  \n"
+
+    assert (
+        add_frontmatter(text, created=CREATED)
+        == "---\nstatus: new\ncreated: 2026-12-20T12:00\n---\n" + text
+    )
+
+
+def test_add_frontmatter_uses_heading_as_title() -> None:
+    text = add_frontmatter("# Master the beat\n\nDo it.\n", created=CREATED)
+
+    task = parse_note("Agent/Tasks/x.md", text)
+
+    assert task.title == "Master the beat"
+    assert task.body == "Do it."
+
+
+def test_add_frontmatter_keeps_crlf() -> None:
+    text = "line one\r\nline two\r\n"
+
+    assert (
+        add_frontmatter(text, created=CREATED)
+        == "---\r\nstatus: new\r\ncreated: 2026-12-20T12:00\r\n---\r\n" + text
+    )
+
+
+def test_add_frontmatter_drops_bom() -> None:
+    result = add_frontmatter("\ufeffhello\n", created=CREATED)
+
+    assert result == "---\nstatus: new\ncreated: 2026-12-20T12:00\n---\nhello\n"
+
+
+def test_add_frontmatter_drops_seconds() -> None:
+    result = add_frontmatter("hi\n", created=datetime(2026, 12, 20, 12, 0, 59, 500_000))
+
+    assert "created: 2026-12-20T12:00\n" in result
+
+
+def test_add_frontmatter_writes_local_wall_time() -> None:
+    created = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    local = created.astimezone().strftime("%Y-%m-%dT%H:%M")
+
+    assert f"created: {local}\n" in add_frontmatter("hi\n", created=created)
+
+
+def test_add_frontmatter_refuses_existing_frontmatter() -> None:
+    with pytest.raises(ValueError, match="already has frontmatter"):
+        add_frontmatter("---\nstatus: new\n---\nhi\n", created=CREATED)
