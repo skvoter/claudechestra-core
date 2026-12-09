@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from claudechestra.interfaces import KnowledgeBase
+from claudechestra.interfaces import KnowledgeBase, KnowledgeReader
 from claudechestra.models import NoteRef
 from claudechestra.vault.kb import KBPathError, MarkdownKnowledgeBase
 
@@ -178,7 +178,7 @@ def test_search_finds_by_title_and_body_case_insensitive(kb: MarkdownKnowledgeBa
     assert kb.search("LOUDNESS") == [NoteRef(path="audio/loudness.md", title="Loudness")]
     assert kb.search("limiter") == [
         NoteRef(path="audio/mastering.md", title="Mastering basics"),
-        NoteRef(path="personal/ideas.md", title="Ideas"),
+        NoteRef(path="personal/ideas.md", title="Ideas", tags=("x",)),
     ]
 
 
@@ -251,3 +251,65 @@ def test_search_title_falls_back_to_stem_and_round_trips(kb: MarkdownKnowledgeBa
 def test_search_title_skips_frontmatter(kb: MarkdownKnowledgeBase) -> None:
     [ref] = kb.search("ideas")
     assert ref.title == "Ideas"
+
+
+# --- tag search ------------------------------------------------------------
+
+
+@pytest.fixture
+def tagged(vault: Path) -> MarkdownKnowledgeBase:
+    kb = vault / "KB"
+    _put(kb / "notes" / "book.md", "---\ntags: [reading, project/x]\n---\n# Book\n\nDune.\n")
+    _put(kb / "notes" / "inline.md", "# Inline\n\nAbout #Reading and Dune.\n")
+    _put(kb / "notes" / "proj.md", "# Proj\n\n#project/y todo\n")
+    return MarkdownKnowledgeBase(vault)
+
+
+def test_search_by_tag_with_empty_query(tagged: MarkdownKnowledgeBase) -> None:
+    assert tagged.search("", tags=["reading"]) == [
+        NoteRef(path="notes/book.md", title="Book", tags=("reading", "project/x")),
+        NoteRef(path="notes/inline.md", title="Inline", tags=("reading",)),
+    ]
+
+
+def test_search_tags_are_normalized(tagged: MarkdownKnowledgeBase) -> None:
+    assert [r.path for r in tagged.search("", tags=["#READING"])] == [
+        "notes/book.md",
+        "notes/inline.md",
+    ]
+
+
+def test_search_requires_all_tags(tagged: MarkdownKnowledgeBase) -> None:
+    assert [r.path for r in tagged.search("", tags=["reading", "project/x"])] == ["notes/book.md"]
+
+
+def test_search_parent_tag_matches_children(tagged: MarkdownKnowledgeBase) -> None:
+    assert [r.path for r in tagged.search("", tags=["project"])] == [
+        "notes/book.md",
+        "notes/proj.md",
+    ]
+
+
+def test_search_tags_and_query_combine(tagged: MarkdownKnowledgeBase) -> None:
+    assert [r.path for r in tagged.search("dune", tags=["reading"])] == [
+        "notes/book.md",
+        "notes/inline.md",
+    ]
+    assert [r.path for r in tagged.search("book", tags=["reading"])] == ["notes/book.md"]
+    assert tagged.search("dune", tags=["project/y"]) == []
+
+
+def test_search_untagged_hit_has_empty_tags(tagged: MarkdownKnowledgeBase) -> None:
+    [ref] = tagged.search("loudness")
+    assert ref.tags == ()
+
+
+def test_search_invalid_tag_raises(tagged: MarkdownKnowledgeBase) -> None:
+    with pytest.raises(ValueError, match="invalid tag"):
+        tagged.search("", tags=["a.b"])
+
+
+def test_knowledge_reader_is_read_only_view() -> None:
+    reader: KnowledgeReader = MarkdownKnowledgeBase(Path("/nonexistent"))
+    assert not hasattr(KnowledgeReader, "write")
+    assert reader.search("x") == []

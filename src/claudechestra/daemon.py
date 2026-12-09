@@ -185,8 +185,13 @@ def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
             for m in report.modules
         ],
     )
+    # The planner reads notes through its own KB instance, so its lookups never mix with
+    # the runner's recorded writes; it gets only the read-only view.
     planner = deps.planner or make_claude_planner(
-        deps.secrets, config.planner_model, config.output_root
+        deps.secrets,
+        config.planner_model,
+        config.output_root,
+        kb=MarkdownKnowledgeBase(config.vault),
     )
 
     vault = config.vault

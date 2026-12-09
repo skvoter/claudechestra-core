@@ -27,7 +27,12 @@ def test_builtin_module_loads_enabled(tmp_path: Path) -> None:
 
     assert module.state == "enabled"
     assert module.problems == ()
-    assert [s.name for s in module.skills] == ["notes.write_note"]
+    assert [s.name for s in module.skills] == [
+        "notes.write_note",
+        "notes.find_notes",
+        "notes.edit_note",
+    ]
+    assert module.version == "0.3.0"
 
 
 def test_builtin_module_is_opt_in(tmp_path: Path) -> None:

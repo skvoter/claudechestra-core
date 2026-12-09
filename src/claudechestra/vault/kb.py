@@ -7,9 +7,11 @@ the caller can commit them.
 
 import os
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 from claudechestra.models import NoteRef
+from claudechestra.tags import normalize_tags, note_tags, tag_matches
 
 KB_DIR = "KB"
 
@@ -26,16 +28,23 @@ class MarkdownKnowledgeBase:
         self._max_results = max_results
         self._touched: set[str] = set()
 
-    def search(self, query: str, scope: str | None = None) -> list[NoteRef]:
-        """Notes containing every query term; title matches first, then by path."""
+    def search(
+        self, query: str, scope: str | None = None, tags: Sequence[str] = ()
+    ) -> list[NoteRef]:
+        """Notes containing every query term and having every tag; title matches first.
+
+        A tag also matches its nested tags (``project`` finds ``project/x``). With tags the
+        query may be empty; with neither, nothing is found. A bad tag raises ``ValueError``.
+        """
         terms = query.lower().split()
-        if not terms:
+        wanted = normalize_tags(tags)
+        if not terms and not wanted:
             return []
         root = self._root.resolve()
         start = root if scope is None else self._resolve(scope, allow_root=True)
         if not start.is_dir():
             return []
-        hits: list[tuple[int, str, str]] = []
+        hits: list[tuple[int, str, str, tuple[str, ...]]] = []
         for dirpath, dirnames, filenames in os.walk(start):
             dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
             for name in filenames:
@@ -47,11 +56,16 @@ class MarkdownKnowledgeBase:
                 text = note.read_text(encoding="utf-8", errors="replace")
                 title = _title(text, Path(name).stem)
                 rank = _rank(terms, title, text)
-                if rank is not None:
+                if rank is None:
+                    continue
+                have = note_tags(text)
+                if all(any(tag_matches(w, h) for h in have) for w in wanted):
                     rel = (Path(dirpath) / name).relative_to(root).as_posix()
-                    hits.append((rank, rel, title))
+                    hits.append((rank, rel, title, have))
         hits.sort()
-        return [NoteRef(path=p, title=t) for _, p, t in hits[: self._max_results]]
+        return [
+            NoteRef(path=p, title=t, tags=tags_) for _, p, t, tags_ in hits[: self._max_results]
+        ]
 
     def read(self, path: str) -> str:
         """Return the text of the note at ``path`` (relative to ``KB/``)."""

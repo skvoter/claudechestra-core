@@ -127,6 +127,7 @@ class NoteRef(_Model):
 
     path: str
     title: str
+    tags: tuple[str, ...] = ()
 
 
 class EventKind(StrEnum):

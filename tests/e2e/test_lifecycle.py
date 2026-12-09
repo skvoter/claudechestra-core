@@ -264,3 +264,19 @@ def test_write_note_is_committed_to_kb(e2e: Lifecycle) -> None:
     assert note_text == "Hello from the agent.\n"
     touched = assert_agent_commits_clean(e2e, {"notes"})
     assert "KB/notes/Live check.md" in touched
+
+
+def test_edit_note_changes_only_that_note(e2e: Lifecycle) -> None:
+    phone_push(e2e.vaults, "KB/notes/Shopping.md", "# Shopping\n\n- milk\n", "owner note")
+    planned = plan_task(e2e, "Edit")
+    assert "notes.edit_note" in planned
+
+    phone_set(e2e, planned, TaskStatus.APPROVED)
+    e2e.cycle()
+
+    done = phone_read(e2e.vaults, e2e.task)
+    assert status(done) == TaskStatus.DONE
+    note_text = (e2e.vaults.phone / "KB/notes/Shopping.md").read_text()
+    assert note_text == "---\ntags:\n  - shopping\n---\n# Shopping\n\n- oat milk\n"
+    touched = assert_agent_commits_clean(e2e, {"notes"})
+    assert {p for p in touched if p.startswith("KB/")} == {"KB/notes/Shopping.md"}
