@@ -46,7 +46,7 @@ def test_scalar_tags_value() -> None:
 
 
 def test_body_is_unchanged_byte_for_byte() -> None:
-    body = "# Note\r\n\r\n#ideas stays here\r\n"
+    body = "# Note\r\n\r\n#ideas stays\u00a0here\r\n"
     out = rename_tag("---\ntags: [ideas]\n---\n" + body, "ideas", "idea")
     assert out == "---\ntags: [idea]\n---\n" + body
 

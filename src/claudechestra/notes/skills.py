@@ -257,7 +257,7 @@ class EditNoteInputs(BaseModel):
 
 
 def _check_note_path(path: str) -> str:
-    """``path`` if it names a note under ``KB/notes/`` (relative to ``KB/``), else ``ValueError``."""
+    """``path`` if it names a note under ``KB/notes/`` (relative to ``KB/``); else ValueError."""
     parts = PurePosixPath(path).parts
     if len(parts) < 2 or parts[0] != FOLDER or ".." in parts or PurePosixPath(path).suffix != ".md":
         raise ValueError(
