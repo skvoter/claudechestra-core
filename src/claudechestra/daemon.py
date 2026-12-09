@@ -30,10 +30,11 @@ from claudechestra import __version__
 from claudechestra.config import CoreConfig, default_config_path
 from claudechestra.events import EVENTS_DIR, JsonlEventLog, RecordingNotifier
 from claudechestra.ids import new_run_id, random_suffix
-from claudechestra.interfaces import Notifier, Planner, RunContext, RunLog
+from claudechestra.interfaces import Notifier, Planner, RunContext, RunLog, TaskNamer
 from claudechestra.models import STATUS_FILE, Event, EventKind, ModuleStatus
 from claudechestra.modules.loader import LoadReport, Which, discover, load_modules
 from claudechestra.modules.registry import SkillRegistry
+from claudechestra.naming import make_claude_namer
 from claudechestra.notify import LogNotifier
 from claudechestra.orchestrator import Orchestrator
 from claudechestra.planner.claude import make_claude_planner
@@ -74,6 +75,8 @@ class RunDeps:
     clock: Callable[[], datetime] = _now
     planner: Planner | None = None
     """``None`` builds the Claude planner from the Keychain key. [Guess] tests and e2e only."""
+    namer: TaskNamer | None = None
+    """``None`` builds the Claude task namer from the Keychain key (tests pass a fake)."""
     log_file: Path | None = None
     """``None`` means ``home / LOG_FILE``."""
 
@@ -188,7 +191,8 @@ def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
 
     vault = config.vault
     sync = VaultSync(vault)
-    store = MarkdownTaskStore(vault, clock, is_committed=sync.is_committed)
+    namer = deps.namer or make_claude_namer(deps.secrets, config.namer_model)
+    store = MarkdownTaskStore(vault, clock, is_committed=sync.is_committed, namer=namer)
     run_logs, sync_notes = RecordedPaths(), RecordedPaths()
     runner = LocalRunner(
         skills=registry,

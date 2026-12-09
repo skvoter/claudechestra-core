@@ -26,7 +26,7 @@ from claudechestra.poller import (
 from claudechestra.vault.git import VaultSync, run_git
 from claudechestra.vault.note import set_fields
 from claudechestra.vault.store import MarkdownTaskStore
-from tests.fakes import FakeNotifier, FakePlanner, FakeRunner
+from tests.fakes import FakeNamer, FakeNotifier, FakePlanner, FakeRunner
 from tests.gitrepo import Vaults, git, owner_commit, write
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
@@ -56,6 +56,16 @@ def one_step(task: Task, run_id: str) -> Plan:
 
 def now() -> datetime:
     return datetime.now().astimezone()
+
+
+def picked(n: int = 1) -> str:
+    """Id of the n-th inbox note picked up today (``NOTE``'s created time, ``FakeNamer`` slug)."""
+    return f"Agent/Tasks/{now():%Y-%m-%d}/{n:04d}-20261205-2110-slug.md"
+
+
+def archived(name: str, mtime: float) -> str:
+    """Where a legacy ``Agent/Tasks/<name>`` with file time ``mtime`` is archived."""
+    return f"Agent/Archive/{datetime.fromtimestamp(mtime):%Y-%m-%d}/{name}"
 
 
 class Handler:
@@ -125,7 +135,7 @@ def make_world(
     sync: VaultSync | None = None,
 ) -> World:
     sync = sync or VaultSync(vaults.mac)
-    store = MarkdownTaskStore(vaults.mac, now, is_committed=sync.is_committed)
+    store = MarkdownTaskStore(vaults.mac, now, is_committed=sync.is_committed, namer=FakeNamer())
     notifier = FakeNotifier()
     run_logs, kb_writes, sync_notes = RecordedPaths(), RecordedPaths(), RecordedPaths()
     agent: list[TouchedPaths] = [store, run_logs, sync_notes]
@@ -261,16 +271,16 @@ def test_new_note_from_phone_is_planned_and_pushed(w: World) -> None:
 
     assert report.pull.ok
     assert not report.paused
-    assert report.handled == ("Agent/Tasks/x.md",)
+    assert report.handled == (picked(),)
     assert report.committed
     assert report.push is not None
     assert report.push.ok
-    text = phone_read(w, "Agent/Tasks/x.md")
+    text = phone_read(w, picked())
     assert status_of(text) == "planned"
     assert "## Plan" in text
     assert "fake.write" in text
     assert not (w.phone / "Agent/Inbox/x.md").exists()
-    assert git(w.mac, "log", "-1", "--format=%s") == "agent: planned x"
+    assert git(w.mac, "log", "-1", "--format=%s") == f"agent: planned {Path(picked()).stem}"
 
 
 def test_kill_switch_stop_md_pauses_cycle(w: World) -> None:
@@ -298,9 +308,9 @@ def test_kill_switch_stop_md_pauses_cycle(w: World) -> None:
     report = w.cycle()
 
     assert not report.paused
-    assert report.handled == ("Agent/Tasks/x.md",)
+    assert report.handled == (picked(),)
     assert EventKind.RESUMED in w.notifier.kinds()
-    assert status_of(phone_read(w, "Agent/Tasks/x.md")) == "planned"
+    assert status_of(phone_read(w, picked())) == "planned"
     assert (w.phone / "Agent/Leftover.md").exists()
 
 
@@ -331,8 +341,8 @@ def test_pull_conflict_does_not_crash_and_next_cycle_recovers(w: World) -> None:
     report = w.cycle()
 
     assert report.pull.ok
-    assert report.handled == ("Agent/Tasks/y.md",)
-    assert status_of(phone_read(w, "Agent/Tasks/y.md")) == "planned"
+    assert report.handled == (picked(),)
+    assert status_of(phone_read(w, picked())) == "planned"
     assert (w.phone / sync_note).exists()
     assert w.sync_notes.touched_paths() == []
 
@@ -351,14 +361,14 @@ def test_pull_error_is_reported_as_sync_error(w: World) -> None:
 def test_one_task_raising_does_not_block_another(w: World) -> None:
     phone_push(w, "Agent/Inbox/a.md", NOTE)
     phone_push(w, "Agent/Inbox/b.md", NOTE)
-    w.handler.raise_for = {"Agent/Tasks/a.md"}
+    w.handler.raise_for = {picked()}
 
     report = w.cycle()
 
-    assert report.failed == (("Agent/Tasks/a.md", "RuntimeError: boom Agent/Tasks/a.md"),)
-    assert report.handled == ("Agent/Tasks/b.md",)
-    assert status_of(phone_read(w, "Agent/Tasks/b.md")) == "planned"
-    assert status_of(phone_read(w, "Agent/Tasks/a.md")) == "new"
+    assert report.failed == ((picked(), f"RuntimeError: boom {picked()}"),)
+    assert report.handled == (picked(2),)
+    assert status_of(phone_read(w, picked(2))) == "planned"
+    assert status_of(phone_read(w, picked())) == "new"
 
 
 def test_agent_commits_touch_only_agent_and_declared_kb_paths(w: World) -> None:
@@ -374,28 +384,28 @@ def test_agent_commits_touch_only_agent_and_declared_kb_paths(w: World) -> None:
     w.runner.on_run = run
     phone_push(w, "Agent/Inbox/x.md", NOTE)
     w.cycle()
-    phone_approve(w, "Agent/Tasks/x.md")
+    phone_approve(w, picked())
 
     report = w.cycle()
 
     assert report.push is not None
     assert report.push.ok
-    assert status_of(phone_read(w, "Agent/Tasks/x.md")) == "done"
+    assert status_of(phone_read(w, picked())) == "done"
     assert (w.phone / "KB/fake/n.md").read_text() == "# Note\n"
     assert (w.phone / "Agent/Logs/20261206-1000-aaaa.md").exists()
     files = [f for commit in agent_commits(w.mac) for f in commit]
     assert "KB/fake/n.md" in files
     assert all(f.startswith("Agent/") or f == "KB/fake/n.md" for f in files), files
     assert git(w.mac, "status", "--porcelain", "--", "KB/notes.md") == " M KB/notes.md"
-    assert git(w.mac, "log", "-1", "--format=%s") == "agent: done x"
+    assert git(w.mac, "log", "-1", "--format=%s") == f"agent: done {Path(picked()).stem}"
 
 
 def test_running_is_pushed_before_run_starts(w: World) -> None:
     seen: list[str] = []
-    w.runner.on_run = lambda: seen.append(status_of(phone_read(w, "Agent/Tasks/x.md")))
+    w.runner.on_run = lambda: seen.append(status_of(phone_read(w, picked())))
     phone_push(w, "Agent/Inbox/x.md", NOTE)
     w.cycle()
-    phone_approve(w, "Agent/Tasks/x.md")
+    phone_approve(w, picked())
 
     w.cycle()
 
@@ -411,9 +421,9 @@ def test_finished_task_is_archived_and_committed(w: World) -> None:
 
     report = w.cycle()
 
-    assert report.archived == ("Agent/Archive/old.md",)
+    assert report.archived == (archived("old.md", eight_days_ago),)
     git(w.phone, "pull", "-q", "--rebase")
-    assert (w.phone / "Agent/Archive/old.md").exists()
+    assert (w.phone / archived("old.md", eight_days_ago)).exists()
     assert not (w.phone / "Agent/Tasks/old.md").exists()
     assert git(w.mac, "log", "-1", "--format=%s") == "agent: sync"
 
@@ -445,7 +455,7 @@ def test_push_rejected_is_retried_next_cycle(w: World) -> None:
 
     assert report.push is not None
     assert report.push.ok
-    assert status_of(phone_read(w, "Agent/Tasks/x.md")) == "planned"
+    assert status_of(phone_read(w, picked())) == "planned"
     assert (w.phone / "README.md").read_text() == "changed on phone\n"
 
 
@@ -463,7 +473,7 @@ def test_commit_git_error_keeps_paths_for_next_cycle(w: World) -> None:
     assert report.push is not None
     assert git(w.mac, "rev-parse", "HEAD") == before
     assert EventKind.SYNC_ERROR in w.notifier.kinds()
-    assert "Agent/Tasks/x.md" in w.store.touched_paths()
+    assert picked() in w.store.touched_paths()
 
     hook.unlink()
     report = w.cycle()
@@ -471,7 +481,7 @@ def test_commit_git_error_keeps_paths_for_next_cycle(w: World) -> None:
     assert report.committed
     assert report.push is not None
     assert report.push.ok
-    assert status_of(phone_read(w, "Agent/Tasks/x.md")) == "planned"
+    assert status_of(phone_read(w, picked())) == "planned"
     assert w.store.touched_paths() == []
 
 
@@ -495,7 +505,7 @@ def test_disallowed_path_fails_commit_loudly_and_keeps_paths(
     assert len(errors) == 1
     assert "README.md" in errors[0].message
     assert rogue.touched_paths() == ["README.md"]
-    assert "Agent/Tasks/x.md" in w.store.touched_paths()
+    assert picked() in w.store.touched_paths()
 
     assert not w.cycle().committed  # still refused next cycle, never silently dropped
 
@@ -506,7 +516,7 @@ def test_disallowed_path_fails_commit_loudly_and_keeps_paths(
 def test_task_held_is_emitted_once_per_hold(w: World) -> None:
     phone_push(w, "Agent/Inbox/x.md", NOTE)
     w.cycle()  # planned, committed
-    rel = "Agent/Tasks/x.md"
+    rel = picked()
     approved = set_fields((w.mac / rel).read_text(), status=TaskStatus.APPROVED)
     (w.mac / rel).write_text(approved)  # owner approves on the mac, no commit
 
@@ -591,17 +601,17 @@ def test_cycle_with_a_new_task_logs_poll_and_commit(
         w.cycle()
 
     info = messages(caplog, logging.INFO)
-    assert "poll: 1 tasks (x=new)" in info
-    assert any(m.startswith('committed "agent: planned x" (') for m in info)
+    assert f"poll: 1 tasks ({Path(picked()).stem}=new)" in info
+    assert any(m.startswith(f'committed "agent: planned {Path(picked()).stem}" (') for m in info)
     debug = messages(caplog, logging.DEBUG)
-    assert "handling Agent/Tasks/x.md (new)" in debug
-    assert "Agent/Tasks/x.md: new -> planned (0.5s)" in debug
+    assert f"handling {picked()} (new)" in debug
+    assert f"{picked()}: new -> planned (0.5s)" in debug
 
 
 def test_held_note_shows_in_the_poll_line(w: World, caplog: pytest.LogCaptureFixture) -> None:
     phone_push(w, "Agent/Inbox/x.md", NOTE)
     w.cycle()
-    rel = "Agent/Tasks/x.md"
+    rel = picked()
     (w.mac / rel).write_text(set_fields((w.mac / rel).read_text(), status=TaskStatus.APPROVED))
 
     with caplog.at_level(logging.INFO, logger=POLLER):
@@ -619,18 +629,18 @@ def test_archive_is_logged(w: World, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.INFO, logger=POLLER):
         w.cycle()
 
-    assert "archived Agent/Archive/old.md" in messages(caplog, logging.INFO)
+    assert f"archived {archived('old.md', eight_days_ago)}" in messages(caplog, logging.INFO)
 
 
 def test_failing_handler_logs_handling_once(w: World, caplog: pytest.LogCaptureFixture) -> None:
     phone_push(w, "Agent/Inbox/x.md", NOTE)
-    w.handler.raise_for = {"Agent/Tasks/x.md"}
+    w.handler.raise_for = {picked()}
 
     with caplog.at_level(logging.DEBUG, logger=POLLER):
         w.cycle()
 
-    assert messages(caplog, logging.DEBUG).count("handling Agent/Tasks/x.md (new)") == 1
-    assert messages(caplog, logging.ERROR) == ["handling Agent/Tasks/x.md failed"]
+    assert messages(caplog, logging.DEBUG).count(f"handling {picked()} (new)") == 1
+    assert messages(caplog, logging.ERROR) == [f"handling {picked()} failed"]
 
 
 def test_logs_never_contain_note_text(w: World, caplog: pytest.LogCaptureFixture) -> None:
@@ -640,7 +650,7 @@ def test_logs_never_contain_note_text(w: World, caplog: pytest.LogCaptureFixture
     with caplog.at_level(logging.DEBUG, logger="claudechestra"):
         w.cycle()
 
-    assert "Agent/Tasks/x.md" in caplog.text
+    assert picked() in caplog.text
     assert marker not in caplog.text
     assert "Write a file." not in caplog.text  # the plan summary
 

@@ -15,7 +15,7 @@ from claudechestra.daemon import LOG_FILE, RunDeps
 from tests.fakes import FakeSecretStore
 from tests.gitrepo import Vaults, git, needs_git, owner_commit
 from tests.rundeps import KEY as DAEMON_KEY
-from tests.rundeps import NOTE, make_deps, write_config
+from tests.rundeps import NOTE, make_deps, picked, write_config
 from tests.test_doctor import KEY, healthy_deps
 
 runner = CliRunner()
@@ -98,7 +98,7 @@ def test_run_once_plans_a_task_and_exits_zero(tmp_path: Path, vaults: Vaults) ->
     result = runner.invoke(app, ["run", "--once"], obj=deps)
 
     assert result.exit_code == 0, result.output
-    assert "status: planned" in (vaults.mac / "Agent/Tasks/echo.md").read_text()
+    assert "status: planned" in (vaults.mac / picked()).read_text()
     log_text = deps.resolved_log_file().read_text()
     assert "cycle 1 done in" in log_text
     assert " DEBUG " not in log_text

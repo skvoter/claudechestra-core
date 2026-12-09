@@ -95,6 +95,7 @@ The module placement (`naming.py` next to `planner/`, or inside it) is for the p
 ```python
 class TaskNamer(Protocol):
     """Suggests a short slug for a new task; the store cleans it and falls back on failure."""
+
     def suggest_slug(self, title: str, body: str) -> str: ...
 ```
 

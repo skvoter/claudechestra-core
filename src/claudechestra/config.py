@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
 
 DEFAULT_PLANNER_MODEL = "claude-opus-5-5"
+DEFAULT_NAMER_MODEL = "claude-haiku-5-5"  # [Guess] small and cheap: one short call per new task
 ENV_PREFIX = "CLAUDECHESTRA"
 
 
@@ -39,6 +40,8 @@ class CoreConfig(BaseModel):
     )
     run_timeout_s: int = Field(default=1800, gt=0)
     planner_model: str = DEFAULT_PLANNER_MODEL
+    namer_model: str = DEFAULT_NAMER_MODEL
+    """Model that suggests the slug of a new task note's file name."""
     log_level: Literal["DEBUG", "INFO", "WARNING"] = "INFO"
     """Level of the daemon log; ``DEBUG`` traces every step of each cycle."""
     enabled_modules: list[str] = Field(default_factory=list)

@@ -188,6 +188,18 @@ class Skill(Protocol):
         ...
 
 
+class TaskNamer(Protocol):
+    """Suggests a short slug for a new task note's file name.
+
+    The reply is untrusted: the task store cleans it (``ids.slugify``) and falls back to a slug
+    of its own when this raises or gives nothing usable.
+    """
+
+    def suggest_slug(self, title: str, body: str) -> str:
+        """A few words naming the request in ``title`` / ``body``."""
+        ...
+
+
 class Planner(Protocol):
     """Turns a task and the available skills into a plan."""
 
