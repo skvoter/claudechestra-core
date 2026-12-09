@@ -38,6 +38,9 @@ class ScopedKnowledgeBase:
     def read(self, path: str) -> str:
         return self._kb.read(path)
 
+    def list_notes(self, scope: str | None = None) -> list[NoteRef]:
+        return self._kb.list_notes(scope)
+
     def write(self, path: str, text: str) -> None:
         parts = PurePosixPath(path).parts
         if (

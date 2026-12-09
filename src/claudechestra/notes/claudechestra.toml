@@ -2,9 +2,9 @@
 [module]
 id = "notes"
 name = "claudechestra-core"
-version = "0.3.0"
+version = "0.4.0"
 core = ">=0.1,<0.2"
-description = "Built-in: write, find and edit markdown notes in the vault KB (edits in KB/notes/ only)"
+description = "Built-in: write, find and edit markdown notes and manage their tags in the vault KB (edits in KB/notes/ only)"
 
 [[skills]]
 name = "write_note"
@@ -19,4 +19,19 @@ risk = "read"
 [[skills]]
 name = "edit_note"
 entry = "claudechestra.notes.skills:EditNote"
+risk = "write"
+
+[[skills]]
+name = "list_tags"
+entry = "claudechestra.notes.skills:ListTags"
+risk = "read"
+
+[[skills]]
+name = "find_untagged"
+entry = "claudechestra.notes.skills:FindUntagged"
+risk = "read"
+
+[[skills]]
+name = "rename_tag"
+entry = "claudechestra.notes.skills:RenameTag"
 risk = "write"

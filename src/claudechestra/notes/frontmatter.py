@@ -41,6 +41,32 @@ def retag(text: str, *, add: Sequence[str] = (), remove: Sequence[str] = ()) -> 
     return f"---\n{_dump(data)}---\n{body}"
 
 
+def rename_tag(text: str, old: str, new: str) -> str:
+    """``text`` with frontmatter tag ``old`` renamed to ``new`` (both normalized), in place.
+
+    Only exact matches change (nested tags are other tags); the other tags keep their order
+    and spelling. If ``new`` is already there, ``old`` is dropped instead (a merge). The body
+    is never touched. A note without ``old`` in its frontmatter raises ``ValueError``.
+    """
+    block, body = _split(text)
+    data = _load(block)
+    value = data.get("tags")
+    tags: list[Any] = value if isinstance(value, list) else _tags_of(value)
+    keys = [None if t is None else _key(str(t)) for t in tags]
+    if old not in keys:
+        raise ValueError(f"no frontmatter tag {old!r}")
+    kept_new = new in keys
+    for i, key in enumerate(keys):
+        if key == old and not kept_new:
+            tags[i] = new
+            kept_new = True
+    for i in reversed(range(len(keys))):
+        if keys[i] == old and tags[i] != new:
+            del tags[i]
+    data["tags"] = tags
+    return f"---\n{_dump(data)}---\n{body}"
+
+
 def _split(text: str) -> tuple[str, str]:
     """The frontmatter block (without the ``---`` lines) and the body after it."""
     lines = text.splitlines(keepends=True)

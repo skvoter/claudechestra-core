@@ -59,7 +59,8 @@ class Lifecycle:
 
 def make_plan(output_root: Path) -> Callable[[Task, str], Plan]:
     """Plans by title: "Wipe" -> one destructive step; "Note" -> write a KB note;
-    "Edit" -> edit KB/notes/Shopping.md; anything else -> echo, then a command."""
+    "Edit" -> edit KB/notes/Shopping.md; "Retag" -> rename tag ideas to idea in
+    KB/notes/A.md and KB/notes/B.md; anything else -> echo, then a command."""
 
     def plan(task: Task, run_id: str) -> Plan:
         if task.title == "Wipe":
@@ -91,6 +92,17 @@ def make_plan(output_root: Path) -> Callable[[Task, str], Plan]:
                 )
             ]
             return Plan(steps=steps, summary="Edit the shopping note.", run_id=run_id)
+        if task.title == "Retag":
+            steps = [
+                Step(
+                    skill="notes.rename_tag",
+                    inputs={"old": "ideas", "new": "idea", "paths": ["notes/A.md", "notes/B.md"]},
+                    outputs=["KB/notes/A.md", "KB/notes/B.md"],
+                    commands=[],
+                    risk="write",
+                )
+            ]
+            return Plan(steps=steps, summary="Rename tag ideas to idea.", run_id=run_id)
         steps = [
             Step(
                 skill="fake.echo",

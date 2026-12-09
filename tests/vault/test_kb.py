@@ -313,3 +313,45 @@ def test_knowledge_reader_is_read_only_view() -> None:
     reader: KnowledgeReader = MarkdownKnowledgeBase(Path("/nonexistent"))
     assert not hasattr(KnowledgeReader, "write")
     assert reader.search("x") == []
+
+
+# --- list_notes ------------------------------------------------------------
+
+
+def test_list_notes_lists_every_note_sorted_without_cap(vault: Path) -> None:
+    for i in range(25):
+        _put(vault / "KB" / "many" / f"n{i:02}.md", f"# Note {i}\n\n#t{i % 2}\n")
+    refs = MarkdownKnowledgeBase(vault, max_results=20).list_notes("many")
+    assert [r.path for r in refs] == [f"many/n{i:02}.md" for i in range(25)]
+    assert refs[0] == NoteRef(path="many/n00.md", title="Note 0", tags=("t0",))
+
+
+def test_list_notes_whole_kb_skips_hidden_non_markdown_and_outside(
+    kb: MarkdownKnowledgeBase, vault: Path
+) -> None:
+    (vault / "KB" / "escape.md").symlink_to(vault / "Agent" / "Tasks" / "x.md")
+    assert kb.list_notes() == [
+        NoteRef(path="audio/loudness.md", title="Loudness"),
+        NoteRef(path="audio/mastering.md", title="Mastering basics"),
+        NoteRef(path="personal/ideas.md", title="Ideas", tags=("x",)),
+        NoteRef(path="personal/untitled.md", title="untitled"),
+    ]
+
+
+def test_list_notes_scope_missing_is_empty(kb: MarkdownKnowledgeBase) -> None:
+    assert kb.list_notes("nope") == []
+
+
+def test_list_notes_missing_kb_folder_is_empty(tmp_path: Path) -> None:
+    assert MarkdownKnowledgeBase(tmp_path).list_notes() == []
+
+
+@pytest.mark.parametrize("scope", ["..", "../Agent", "/etc"])
+def test_list_notes_scope_escaping_kb_raises(kb: MarkdownKnowledgeBase, scope: str) -> None:
+    with pytest.raises(KBPathError):
+        kb.list_notes(scope)
+
+
+def test_knowledge_reader_lists_notes() -> None:
+    reader: KnowledgeReader = MarkdownKnowledgeBase(Path("/nonexistent"))
+    assert reader.list_notes() == []
