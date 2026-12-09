@@ -4,8 +4,9 @@ One request carries the task and one tool per enabled skill. The response's ``to
 blocks become steps, its text blocks the summary. With a `KnowledgeReader`, Claude may also
 call the read-only ``kb_search``/``kb_read`` tools first: they are answered at once (at most
 ``MAX_KB_CALLS`` per attempt) and the conversation continues until Claude answers.
-Each step is checked against its skill (known tool, valid inputs, a preview that works); risk always comes from the skill. An
-invalid answer gets one fresh retry with the errors appended, then `PlanningError`.
+Each step is checked against its skill (known tool, valid inputs, a preview that works);
+risk always comes from the skill. An invalid answer gets one fresh retry with the errors
+appended, then `PlanningError`.
 """
 
 import logging
