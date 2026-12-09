@@ -1,49 +1,18 @@
 """The built-in ``notes.write_note`` skill: new notes under ``KB/notes/``, never overwriting."""
 
-import logging
 import re
-import time
-from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 from ruamel.yaml import YAML
 
-from claudechestra.interfaces import RunContext, SkillContext
-from claudechestra.modules.loader import RawSettings
 from claudechestra.notes.skills import (
     WriteNote,
     WriteNoteInputs,
     note_filename,
     render_frontmatter,
 )
-from claudechestra.runner.commands import CommandHelper
-from claudechestra.runner.context import ScopedKnowledgeBase, StepContext
-from claudechestra.runner.jail import JailedFiles, PathJail
-from claudechestra.vault.kb import MarkdownKnowledgeBase
-from tests.fakes import FakeRunLog
-
-
-class Env:
-    def __init__(self, tmp_path: Path) -> None:
-        self.out = tmp_path / "out"
-        self.out.mkdir()
-        self.kb = MarkdownKnowledgeBase(tmp_path / "vault")
-        (tmp_path / "vault" / "KB").mkdir(parents=True)
-        jail = PathJail([], self.out)
-        run = RunContext(run_id="r", task_id="Agent/Tasks/t.md", output_dir=self.out)
-        self.ctx: SkillContext = StepContext(
-            settings=RawSettings(),
-            files=JailedFiles(jail),
-            kb=ScopedKnowledgeBase(self.kb, "notes"),
-            log=logging.Logger("test"),
-            commands=CommandHelper(jail, FakeRunLog(run), time.monotonic() + 60),
-        )
-
-
-@pytest.fixture
-def env(tmp_path: Path) -> Env:
-    return Env(tmp_path)
+from tests.notes.env import Env
 
 
 def inputs(title: str = "Shopping list", body: str = "- milk\n") -> WriteNoteInputs:
