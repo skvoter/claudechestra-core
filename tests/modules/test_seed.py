@@ -182,6 +182,6 @@ def test_module_without_seed_files_reports_nothing(tmp_path: Path) -> None:
 def test_failed_ledger_write_leaves_no_temp_file(tmp_path: Path) -> None:
     path = tmp_path / "seeded.json"
     path.mkdir()  # os.replace onto a folder fails
-    with pytest.raises(OSError):
+    with pytest.raises(IsADirectoryError):
         SeedLedger(path).add(["audio/a.md"])
     assert sorted(p.name for p in tmp_path.iterdir()) == ["seeded.json"]
