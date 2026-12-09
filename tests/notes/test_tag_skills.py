@@ -197,3 +197,14 @@ def test_rename_is_all_or_nothing(
 def test_rename_rejects_bad_inputs(inputs: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         RenameTagInputs.model_validate(inputs)
+
+
+def test_read_only_skills_preview_no_outputs_or_commands(env: Env) -> None:
+    assert ListTags().preview(ListTagsInputs(), env.out).model_dump() == {
+        "outputs": [],
+        "commands": [],
+    }
+    assert FindUntagged().preview(FindUntaggedInputs(), env.out).model_dump() == {
+        "outputs": [],
+        "commands": [],
+    }
