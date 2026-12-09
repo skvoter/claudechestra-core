@@ -35,9 +35,9 @@ from claudechestra.poller import CycleReport
 from claudechestra.status import StatusTracker
 from claudechestra.vault.git import SyncResult, VaultSync
 from claudechestra.vault.note import set_fields
-from tests.fakes import FakePlanner, FakeSecretStore
+from tests.fakes import FakeNamer, FakePlanner, FakeSecretStore
 from tests.gitrepo import Vaults, git, needs_git, owner_commit, phone_push, phone_read
-from tests.rundeps import FAKE, NOTE, OPS, make_config, make_deps, which_from
+from tests.rundeps import FAKE, NOTE, OPS, make_config, make_deps, picked, which_from
 
 # --- build_daemon: every component wired -------------------------------------------------
 
@@ -109,9 +109,29 @@ def test_cycle_events_are_recorded(tmp_path: Path, vaults: Vaults) -> None:
     daemon.run_cycle()
 
     events = [(e.kind, e.task_id) for e in recorded(tmp_path)]
-    assert (EventKind.TASK_PICKED_UP, "Agent/Tasks/echo.md") in events
-    assert (EventKind.TASK_PLANNED, "Agent/Tasks/echo.md") in events
+    assert (EventKind.TASK_PICKED_UP, picked()) in events
+    assert (EventKind.TASK_PLANNED, picked()) in events
     assert not (Path.cwd() / "~").exists()
+
+
+@needs_git
+def test_injected_namer_names_picked_up_tasks(tmp_path: Path, vaults: Vaults) -> None:
+    phone_push(vaults, "Agent/Inbox/echo.md", NOTE)
+    deps = make_deps(
+        tmp_path, namer=FakeNamer("echo-hello"), clock=lambda: datetime(2026, 12, 20, 12, 0)
+    )
+
+    build_daemon(make_config(tmp_path, vaults.mac), deps).run_cycle()
+
+    task = "Agent/Tasks/2026-12-20/0001-20261205-2110-echo-hello.md"
+    assert (vaults.mac / task).exists()
+    assert "status: planned" in (vaults.mac / task).read_text()
+
+
+def test_daemon_builds_without_key_when_planner_is_given(tmp_path: Path) -> None:
+    deps = make_deps(tmp_path, namer=None, secrets=FakeSecretStore())
+
+    assert isinstance(build_daemon(make_config(tmp_path, tmp_path / "vault"), deps), Daemon)
 
 
 def test_module_disabled_is_recorded(tmp_path: Path) -> None:
@@ -164,7 +184,7 @@ def test_status_shows_run_in_progress(tmp_path: Path, vaults: Vaults) -> None:
     daemon = build_daemon(config, deps)
     phone_push(vaults, "Agent/Inbox/wait.md", NOTE)
     daemon.run_cycle()  # planned
-    task = "Agent/Tasks/wait.md"
+    task = picked()
     phone_push(vaults, task, set_fields(phone_read(vaults, task), status=TaskStatus.APPROVED))
 
     cycle = threading.Thread(target=daemon.run_cycle, daemon=True)
@@ -329,6 +349,60 @@ def test_a_failing_cycle_is_logged_and_the_loop_goes_on(
     assert any("boom" in (r.exc_text or "") or r.exc_info for r in caplog.records)
 
 
+class Ticker:
+    """A timer that moves 1.5 s on every read: each cycle takes exactly 1.5 s."""
+
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        self.t += 1.5
+        return self.t
+
+
+def test_summary_line_counts_cycles_and_time(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    daemon = Daemon(
+        sync=no_rebase_sync(tmp_path),
+        poller=CountingPoller(),
+        poll_interval_s=0,
+        status=tracker_for(tmp_path),
+        timer=Ticker(),
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="claudechestra.daemon"):
+        daemon.run_cycle()
+        daemon.run_cycle()
+
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines[0] == "cycle 1 started"
+    assert lines[1].startswith("cycle 1 done in 1.5s: pull=ok paused=False handled=0")
+    assert lines[2] == "cycle 2 started"
+    assert lines[3].startswith("cycle 2 done in 1.5s: ")
+    assert [r.levelno for r in caplog.records] == [logging.DEBUG, logging.INFO] * 2
+
+
+def test_run_forever_logs_the_sleep(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    stop = threading.Event()
+
+    def stop_after_two(n: int) -> None:
+        if n == 2:
+            stop.set()
+
+    daemon = Daemon(
+        sync=no_rebase_sync(tmp_path),
+        poller=CountingPoller(stop_after_two),
+        poll_interval_s=0,
+        status=tracker_for(tmp_path),
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="claudechestra.daemon"):
+        daemon.run_forever(stop)
+
+    assert "sleeping 0 s" in [r.getMessage() for r in caplog.records]
+
+
 def _wait_for(condition: Callable[[], bool], timeout: float = 5) -> None:
     deadline = time.monotonic() + timeout
     while not condition():
@@ -342,8 +416,10 @@ def _wait_for(condition: Callable[[], bool], timeout: float = 5) -> None:
 @pytest.fixture
 def clean_logging() -> Iterator[list[logging.Handler]]:
     handlers: list[logging.Handler] = []
-    yield handlers
     logger = logging.getLogger("claudechestra")
+    level = logger.level
+    yield handlers
+    logger.setLevel(level)
     for handler in handlers:
         logger.removeHandler(handler)
         handler.close()
@@ -371,6 +447,15 @@ def test_configure_logging_adds_stderr_when_asked(
     assert len(clean_logging) == 2
 
 
+def test_configure_logging_level(tmp_path: Path, clean_logging: list[logging.Handler]) -> None:
+    logger = logging.getLogger("claudechestra")
+
+    clean_logging += configure_logging(tmp_path / "a.log", stderr=False)
+    assert logger.level == logging.INFO
+    clean_logging += configure_logging(tmp_path / "b.log", stderr=False, level="DEBUG")
+    assert logger.level == logging.DEBUG
+
+
 def test_stop_handlers_set_the_event_and_restore() -> None:
     before = signal.getsignal(signal.SIGTERM)
     stop = threading.Event()
@@ -382,3 +467,102 @@ def test_stop_handlers_set_the_event_and_restore() -> None:
         restore()
 
     assert signal.getsignal(signal.SIGTERM) == before
+
+
+RECEIVED_SIGTERM = "received SIGTERM, stopping after the current cycle"
+
+
+class ReentryProbe(logging.Handler):
+    """Records how deeply ``emit`` nests; its first emit runs ``on_first_emit`` mid-write."""
+
+    def __init__(self, on_first_emit: Callable[[], None]) -> None:
+        super().__init__()
+        self._on_first_emit: Callable[[], None] | None = on_first_emit
+        self._depth = 0
+        self.max_depth = 0
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self._depth += 1
+        self.max_depth = max(self.max_depth, self._depth)
+        try:
+            self.messages.append(record.getMessage())
+            if self._on_first_emit is not None:
+                hook, self._on_first_emit = self._on_first_emit, None
+                hook()
+        finally:
+            self._depth -= 1
+
+
+class ThreadRecordingEvent(threading.Event):
+    """An Event that remembers whether ``set()`` ran on the main thread."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_on_main_thread: list[bool] = []
+
+    def set(self) -> None:
+        self.set_on_main_thread.append(threading.current_thread() is threading.main_thread())
+        super().set()
+
+
+def test_a_signal_during_a_log_call_does_not_reenter_logging(
+    clean_logging: list[logging.Handler],
+) -> None:
+    logging.getLogger("claudechestra").setLevel(logging.INFO)
+    stop = threading.Event()
+    restore = install_stop_handlers(stop)
+    try:
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        # A second SIGTERM landing while the first one's line is being written.
+        probe = ReentryProbe(lambda: handler(signal.SIGTERM, None))
+        logging.getLogger("claudechestra").addHandler(probe)
+        clean_logging.append(probe)
+        os.kill(os.getpid(), signal.SIGTERM)
+        _wait_for(stop.is_set)
+    finally:
+        restore()
+
+    assert probe.max_depth == 1
+    assert probe.messages.count(RECEIVED_SIGTERM) == 1
+
+
+def test_the_signal_handler_does_not_set_the_event_itself() -> None:
+    stop = ThreadRecordingEvent()
+    restore = install_stop_handlers(stop)
+    try:
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        handler(signal.SIGTERM, None)
+        _wait_for(stop.is_set)
+    finally:
+        restore()
+
+    assert stop.set_on_main_thread == [False]
+
+
+def test_two_signals_log_one_line(caplog: pytest.LogCaptureFixture) -> None:
+    stop = threading.Event()
+    with caplog.at_level(logging.INFO, logger="claudechestra"):
+        restore = install_stop_handlers(stop)
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+            os.kill(os.getpid(), signal.SIGTERM)
+            _wait_for(stop.is_set)
+        finally:
+            restore()
+
+    assert [r.getMessage() for r in caplog.records].count(RECEIVED_SIGTERM) == 1
+
+
+def test_restore_without_a_signal_stops_the_watcher(caplog: pytest.LogCaptureFixture) -> None:
+    before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    stop = threading.Event()
+    with caplog.at_level(logging.INFO, logger="claudechestra"):
+        install_stop_handlers(stop)()
+
+    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == before
+    assert not stop.is_set()
+    assert caplog.records == []
+    assert not [t for t in threading.enumerate() if t.name == "claudechestra-stop"]

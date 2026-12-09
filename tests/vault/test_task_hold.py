@@ -18,24 +18,26 @@ from tests.test_poller import (
     make_world,
     phone_approve,
     phone_push,
+    picked,
     status_of,
 )
 from tests.vault.notes import age
 
-TASK = "Agent/Tasks/x.md"
+LEGACY = "Agent/Tasks/x.md"
+"""A finished note pushed straight to Agent/Tasks (the pre-033 layout)."""
 
 
 def planned_task(w: World) -> None:
     """A task note planned by the agent, committed and pushed."""
     phone_push(w, "Agent/Inbox/x.md", NOTE)
     w.cycle()
-    assert status_of((w.mac / TASK).read_text()) == "planned"
-    assert git(w.mac, "status", "--porcelain", "--", TASK) == ""
+    assert status_of((w.mac / picked()).read_text()) == "planned"
+    assert git(w.mac, "status", "--porcelain", "--", picked()) == ""
 
 
 def approve_on_mac_without_commit(w: World) -> str:
-    text = set_fields((w.mac / TASK).read_text(), status=TaskStatus.APPROVED)
-    (w.mac / TASK).write_text(text)
+    text = set_fields((w.mac / picked()).read_text(), status=TaskStatus.APPROVED)
+    (w.mac / picked()).write_text(text)
     return text
 
 
@@ -50,10 +52,10 @@ def test_uncommitted_approval_on_mac_is_not_run_or_committed(
     w.cycle()
 
     assert w.runner.calls == []
-    assert (w.mac / TASK).read_text() == approved
-    assert git(w.mac, "status", "--porcelain", "--", TASK).startswith(" M")
+    assert (w.mac / picked()).read_text() == approved
+    assert git(w.mac, "status", "--porcelain", "--", picked()).startswith(" M")
     assert len(agent_commits(w.mac)) == commits_before
-    assert w.store.held == [TASK]
+    assert w.store.held == [picked()]
 
 
 def test_after_owner_commits_the_approval_it_runs(vaults: Vaults, tmp_path: Path) -> None:
@@ -62,18 +64,18 @@ def test_after_owner_commits_the_approval_it_runs(vaults: Vaults, tmp_path: Path
     approved = approve_on_mac_without_commit(w)
     w.cycle()
 
-    owner_commit(w.mac, TASK, approved, "approve on the mac")
+    owner_commit(w.mac, picked(), approved, "approve on the mac")
     w.cycle()
 
     assert len(w.runner.calls) == 1
-    assert status_of((w.mac / TASK).read_text()) == "done"
+    assert status_of((w.mac / picked()).read_text()) == "done"
     assert w.store.held == []
 
 
 def test_phone_approval_is_handled_on_first_cycle(vaults: Vaults, tmp_path: Path) -> None:
     w = make_world(vaults, tmp_path)
     planned_task(w)
-    phone_approve(w, TASK)
+    phone_approve(w, picked())
 
     w.cycle()
 
@@ -83,13 +85,13 @@ def test_phone_approval_is_handled_on_first_cycle(vaults: Vaults, tmp_path: Path
 
 def test_uncommitted_finished_note_is_not_archived(vaults: Vaults, tmp_path: Path) -> None:
     w = make_world(vaults, tmp_path)
-    phone_push(w, TASK, DONE_NOTE)
+    phone_push(w, LEGACY, DONE_NOTE)
     assert w.sync.pull().ok
     edited = DONE_NOTE + "\nOwner note, not committed yet.\n"
-    (w.mac / TASK).write_text(edited)
-    age(w.mac / TASK, days=8, now=datetime.now())
+    (w.mac / LEGACY).write_text(edited)
+    age(w.mac / LEGACY, days=8, now=datetime.now())
 
     w.cycle()
 
-    assert (w.mac / TASK).read_text() == edited
-    assert not (w.mac / "Agent/Archive/x.md").exists()
+    assert (w.mac / LEGACY).read_text() == edited
+    assert not list((w.mac / "Agent/Archive").rglob("x.md"))

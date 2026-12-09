@@ -189,6 +189,9 @@ def test_read_broken_note_raises_note_format_error(vault: Path, reader: Markdown
         "Agent\\Tasks\\x.md",
         "Agent/Tasks/..",
         "",
+        "Agent/Tasks/2026-12-20/sub/x.md",
+        "Agent/Tasks/notadate/x.md",
+        "Agent/Archive/2026-12-20/../../x.md",
     ],
 )
 def test_bad_ids_are_refused(vault: Path, reader: MarkdownTaskReader, task_id: str) -> None:
@@ -235,3 +238,16 @@ def test_reader_changes_nothing(vault: Path, reader: MarkdownTaskReader) -> None
 def test_reader_has_no_write_methods() -> None:
     for name in ("update", "append_section", "poll", "archive", "touched_paths", "reset_touched"):
         assert not hasattr(MarkdownTaskReader, name), name
+
+
+def test_lists_and_reads_dated_notes(vault: Path, reader: MarkdownTaskReader) -> None:
+    mtime(put(vault, "Agent/Tasks/2026-12-20/0002-t.md", note_text("planned", "T")), 2_000)
+    mtime(put(vault, "Agent/Archive/2026-12-01/0001-a.md", note_text("done", "A")), 1_000)
+
+    entries = reader.list_tasks()
+
+    assert [(e.task.id, e.folder) for e in entries] == [
+        ("Agent/Tasks/2026-12-20/0002-t.md", "tasks"),
+        ("Agent/Archive/2026-12-01/0001-a.md", "archive"),
+    ]
+    assert reader.read("Agent/Archive/2026-12-01/0001-a.md").task.title == "A"

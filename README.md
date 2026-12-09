@@ -6,11 +6,11 @@ proposes a plan, you approve it, and the core runs the approved steps through in
 with safety limits it enforces itself. The CLI has `claudechestra run` (the daemon),
 `claudechestra doctor` and `claudechestra --version`.
 
-**Status: 0.1.1** (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
+**Status: 0.1.2** (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
 from a git tag:
 
 ```sh
-uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.1"
+uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.2"
 ```
 
 The design specs are not in this repository; for now they live in the owner's workspace.
@@ -25,6 +25,8 @@ vault = "~/Vault"
 # output_root = "~/AgentOutput"
 # allowed_inputs = ["~/Music", "~/Movies", "~/Downloads"]
 # enabled_modules = ["audio"]
+# log_level = "INFO"          # DEBUG, INFO or WARNING
+# namer_model = "claude-haiku-5-5"  # names new task notes
 
 # [modules.audio]               # per-module overrides
 # lufs = -14
@@ -76,8 +78,8 @@ crash left in the vault, then pulls, plans, runs approved tasks, commits and pus
 - `--config PATH` uses another config file; `claudechestra doctor --config PATH` checks it.
 - It refuses to start, with exit code 1, if the config is invalid, the API key is not in the
   Keychain, or an `allowed_inputs` folder overlaps the vault.
-- Logs go to `~/Library/Logs/claudechestra/core.log` (rotated, 5 × 1 MB), and to the terminal
-  when run in one. Secrets are never logged.
+- Logs go to `~/Library/Logs/claudechestra/core.log` (rotated, 5 × 1 MB) at `log_level`, and
+  to the terminal when run in one. Secrets are never logged.
 - A task left `running` by a crash is marked `failed` ("Run interrupted") on the next start;
   it is never re-run on its own.
 

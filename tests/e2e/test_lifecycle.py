@@ -23,8 +23,8 @@ from tests.gitrepo import git, needs_git, phone_push, phone_read, phone_remove
 pytestmark = needs_git
 
 INBOX = "Agent/Inbox/t.md"
-TASK = "Agent/Tasks/t.md"
-ARCHIVED = "Agent/Archive/t.md"
+PARSE_ID = "Agent/Tasks/t.md"
+"""Any task id will do for reading a status from note text."""
 
 
 def note(title: str) -> str:
@@ -35,11 +35,11 @@ def note(title: str) -> str:
 
 
 def status(text: str) -> TaskStatus:
-    return parse_note(TASK, text).status
+    return parse_note(PARSE_ID, text).status
 
 
 def run_id_of(text: str) -> str:
-    run_id = parse_note(TASK, text).run_id
+    run_id = parse_note(PARSE_ID, text).run_id
     assert run_id is not None
     return run_id
 
@@ -48,13 +48,13 @@ def plan_task(e2e: Lifecycle, title: str = "Echo") -> str:
     """Owner adds a task on the phone; one cycle plans it. Returns the planned note text."""
     phone_push(e2e.vaults, INBOX, note(title), "new task")
     e2e.cycle()
-    planned = phone_read(e2e.vaults, TASK)
+    planned = phone_read(e2e.vaults, e2e.task)
     assert status(planned) == TaskStatus.PLANNED
     return planned
 
 
 def phone_set(e2e: Lifecycle, text: str, new: TaskStatus) -> None:
-    phone_push(e2e.vaults, TASK, set_fields(text, status=new), f"owner: {new.value}")
+    phone_push(e2e.vaults, e2e.task, set_fields(text, status=new), f"owner: {new.value}")
 
 
 # --- scenario 6 checks ------------------------------------------------------------------------
@@ -91,11 +91,11 @@ def assert_agent_commits_clean(e2e: Lifecycle, kb_modules: Collection[str] = ())
     return touched
 
 
-def statuses_on_remote(remote: Path) -> list[str]:
+def statuses_on_remote(remote: Path, task: str) -> list[str]:
     """The task's status in each remote commit (inbox or tasks path), consecutive repeats merged."""
     seen: list[str] = []
     for sha in git(remote, "rev-list", "--reverse", "main").splitlines():
-        for rel in (INBOX, TASK):
+        for rel in (INBOX, task):
             text = git(remote, "show", f"{sha}:{rel}", check=False)
             if text:
                 value = status(text + "\n").value
@@ -114,9 +114,9 @@ def test_happy_path(e2e: Lifecycle, driver: Driver) -> None:
 
     e2e.cycle(driver)
 
-    planned = phone_read(vaults, TASK)
+    planned = phone_read(vaults, e2e.task)
     assert not (vaults.phone / INBOX).exists()
-    task = parse_note(TASK, planned)
+    task = parse_note(e2e.task, planned)
     assert task.status == TaskStatus.PLANNED
     assert task.plan_sha
     assert task.run_id
@@ -127,7 +127,7 @@ def test_happy_path(e2e: Lifecycle, driver: Driver) -> None:
     phone_set(e2e, planned, TaskStatus.APPROVED)
     e2e.cycle(driver)
 
-    done = phone_read(vaults, TASK)
+    done = phone_read(vaults, e2e.task)
     assert status(done) == TaskStatus.DONE
     run_id = run_id_of(done)
     output = e2e.output_root / run_id / "echo.txt"
@@ -138,7 +138,13 @@ def test_happy_path(e2e: Lifecycle, driver: Driver) -> None:
     assert "$ echo hello" in log_text
     assert "exit 0" in log_text
     assert (vaults.phone / "KB/fake/echo.md").read_text() == "hello\n"
-    assert statuses_on_remote(vaults.remote) == ["new", "planned", "approved", "running", "done"]
+    assert statuses_on_remote(vaults.remote, e2e.task) == [
+        "new",
+        "planned",
+        "approved",
+        "running",
+        "done",
+    ]
 
     touched = assert_agent_commits_clean(e2e, {"fake"})
     assert "KB/fake/echo.md" in touched
@@ -157,7 +163,7 @@ def test_edited_plan_is_not_run(e2e: Lifecycle) -> None:
     phone_set(e2e, edited, TaskStatus.APPROVED)
     e2e.cycle()
 
-    text = phone_read(e2e.vaults, TASK)
+    text = phone_read(e2e.vaults, e2e.task)
     assert status(text) == TaskStatus.PLANNED
     assert MISMATCH_MESSAGE in text
     assert not (e2e.output_root / run_id).exists()
@@ -178,7 +184,7 @@ def test_rejected_is_not_run_and_archived_after_8_days(e2e: Lifecycle) -> None:
 
     assert report is not None
     assert report.archived == ()
-    assert status(phone_read(e2e.vaults, TASK)) == TaskStatus.REJECTED
+    assert status(phone_read(e2e.vaults, e2e.task)) == TaskStatus.REJECTED
     assert not (e2e.output_root / run_id).exists()
     assert not (e2e.vaults.phone / f"Agent/Logs/{run_id}.md").exists()
 
@@ -187,8 +193,8 @@ def test_rejected_is_not_run_and_archived_after_8_days(e2e: Lifecycle) -> None:
 
     assert report is not None
     assert report.archived
-    assert status(phone_read(e2e.vaults, ARCHIVED)) == TaskStatus.REJECTED
-    assert not (e2e.vaults.phone / TASK).exists()
+    assert status(phone_read(e2e.vaults, e2e.archived)) == TaskStatus.REJECTED
+    assert not (e2e.vaults.phone / e2e.task).exists()
     assert_agent_commits_clean(e2e)
 
 
@@ -214,7 +220,7 @@ def test_kill_switch_pauses_and_resumes(e2e: Lifecycle) -> None:
 
     assert report is not None
     assert not report.paused
-    assert status(phone_read(vaults, TASK)) == TaskStatus.PLANNED
+    assert status(phone_read(vaults, e2e.task)) == TaskStatus.PLANNED
     assert not (vaults.phone / INBOX).exists()
     assert_agent_commits_clean(e2e)
 
@@ -231,7 +237,7 @@ def test_destructive_skill_fails_preflight(e2e: Lifecycle) -> None:
     phone_set(e2e, planned, TaskStatus.APPROVED)
     e2e.cycle()
 
-    text = phone_read(e2e.vaults, TASK)
+    text = phone_read(e2e.vaults, e2e.task)
     assert status(text) == TaskStatus.FAILED
     assert "destructive steps are refused" in text
     assert not (e2e.output_root / run_id).exists()
@@ -251,10 +257,26 @@ def test_write_note_is_committed_to_kb(e2e: Lifecycle) -> None:
     phone_set(e2e, planned, TaskStatus.APPROVED)
     e2e.cycle()
 
-    done = phone_read(e2e.vaults, TASK)
+    done = phone_read(e2e.vaults, e2e.task)
     assert status(done) == TaskStatus.DONE
     assert "KB/notes/Live check.md" in done.split("## Result", 1)[1]
     note_text = (e2e.vaults.phone / "KB/notes/Live check.md").read_text()
     assert note_text == "Hello from the agent.\n"
     touched = assert_agent_commits_clean(e2e, {"notes"})
     assert "KB/notes/Live check.md" in touched
+
+
+def test_edit_note_changes_only_that_note(e2e: Lifecycle) -> None:
+    phone_push(e2e.vaults, "KB/notes/Shopping.md", "# Shopping\n\n- milk\n", "owner note")
+    planned = plan_task(e2e, "Edit")
+    assert "notes.edit_note" in planned
+
+    phone_set(e2e, planned, TaskStatus.APPROVED)
+    e2e.cycle()
+
+    done = phone_read(e2e.vaults, e2e.task)
+    assert status(done) == TaskStatus.DONE
+    note_text = (e2e.vaults.phone / "KB/notes/Shopping.md").read_text()
+    assert note_text == "---\ntags:\n  - shopping\n---\n# Shopping\n\n- oat milk\n"
+    touched = assert_agent_commits_clean(e2e, {"notes"})
+    assert {p for p in touched if p.startswith("KB/")} == {"KB/notes/Shopping.md"}

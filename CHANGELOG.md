@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.1.2 — 2026-12-09
+
+Backward-compatible: modules pinned to `>=0.1,<0.2` keep loading. Install from the git tag `v0.1.2`.
+
+### Tasks and the inbox
+
+- A plain note with no frontmatter, dropped in `Agent/Inbox/`, becomes a task. The agent adds `status: new` and `created` when it picks the note up.
+- Task notes are filed in day folders with sortable names: `Agent/Tasks/2026-12-09/0007-20261209-1210-backup-photos.md` (number, created time, short slug). A small Claude model writes the slug (`namer_model`); the core always cleans it and falls back to the title if the call fails. Archived notes keep their day folder. Notes in the old flat layout still work.
+
+### Planning
+
+- When the model leaves the plan summary empty, the planner fills one in from the steps.
+- The planner can search and read the knowledge base (read-only, a few lookups per plan) while planning, so a plan can name the exact note and text it will change.
+
+### Knowledge base
+
+- Tags: a note's tags come from its frontmatter `tags` and inline `#tags`. `search` can filter by tags (a tag also matches nested ones, `project` finds `project/x`), and each result carries its tags.
+
+### Modules
+
+- Built-in `notes` module 0.3.0:
+  - `notes.write_note` can add tags to the new note.
+  - `notes.find_notes` lists notes by words and tags.
+  - `notes.edit_note` edits an existing note in `KB/notes/`: replace text, append, add or remove tags. All edits apply or none do.
+
+### Operations
+
+- More useful logs. Each cycle logs one line with its number and duration. Pulls that brought changes, tasks found, archives and commits are logged as they happen. A step-by-step trace is available with `log_level = "DEBUG"`.
+- Stopping is signal-safe. A double SIGTERM (for example `pkill` hitting both `uv run` and the daemon) no longer leaves a "Logging error" traceback, and a stop can no longer hang.
+
+### Upgrading
+
+- Two new optional config keys: `log_level` (default `"INFO"`) and `namer_model` (default `"claude-haiku-5-5"`).
+- `claudechestra-monitoring` needs core 0.1.2 to list task notes in day folders.
+
 ## 0.1.1 — 2026-12-08
 
 Backward-compatible: modules pinned to `>=0.1,<0.2` keep loading. Install from the git tag `v0.1.1`.

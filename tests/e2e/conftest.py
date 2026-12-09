@@ -32,7 +32,14 @@ class Lifecycle:
     planner: FakePlanner
     deps: RunDeps
     output_root: Path
+    task: str
+    """Where the owner's ``Agent/Inbox/t.md`` lands on pickup (first number, the clock's day)."""
     _daemon: Daemon | None = field(default=None, init=False)
+
+    @property
+    def archived(self) -> str:
+        """Where ``task`` goes when archived: same day folder under ``Agent/Archive``."""
+        return self.task.replace("Agent/Tasks/", "Agent/Archive/", 1)
 
     def daemon(self) -> Daemon:
         """One long-lived daemon, like the launchd loop."""
@@ -52,7 +59,7 @@ class Lifecycle:
 
 def make_plan(output_root: Path) -> Callable[[Task, str], Plan]:
     """Plans by title: "Wipe" -> one destructive step; "Note" -> write a KB note;
-    anything else -> echo, then a command."""
+    "Edit" -> edit KB/notes/Shopping.md; anything else -> echo, then a command."""
 
     def plan(task: Task, run_id: str) -> Plan:
         if task.title == "Wipe":
@@ -69,6 +76,21 @@ def make_plan(output_root: Path) -> Callable[[Task, str], Plan]:
                 )
             ]
             return Plan(steps=steps, summary="Write a note.", run_id=run_id)
+        if task.title == "Edit":
+            edits = [
+                {"op": "replace", "old_text": "- milk", "new_text": "- oat milk"},
+                {"op": "add_tags", "tags": ["shopping"]},
+            ]
+            steps = [
+                Step(
+                    skill="notes.edit_note",
+                    inputs={"path": "notes/Shopping.md", "edits": edits},
+                    outputs=["KB/notes/Shopping.md"],
+                    commands=[],
+                    risk="write",
+                )
+            ]
+            return Plan(steps=steps, summary="Edit the shopping note.", run_id=run_id)
         steps = [
             Step(
                 skill="fake.echo",
@@ -105,4 +127,5 @@ def e2e(tmp_path: Path, vaults: Vaults, run_logging: None) -> Lifecycle:
         clock=clock,
         planner=planner,
     )
-    return Lifecycle(vaults, clock, planner, deps, output_root)
+    task = f"Agent/Tasks/{clock.now:%Y-%m-%d}/0001-20261205-2110-echo.md"
+    return Lifecycle(vaults, clock, planner, deps, output_root, task)

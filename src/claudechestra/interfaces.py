@@ -68,16 +68,22 @@ class TaskStore(Protocol):
         ...
 
 
-class KnowledgeBase(Protocol):
-    """Searches, reads and writes knowledge-base notes."""
+class KnowledgeReader(Protocol):
+    """Searches and reads knowledge-base notes; no writes (the planner's view of the KB)."""
 
-    def search(self, query: str, scope: str | None = None) -> list[NoteRef]:
-        """Find notes matching a query, optionally within a scope folder."""
+    def search(
+        self, query: str, scope: str | None = None, tags: Sequence[str] = ()
+    ) -> list[NoteRef]:
+        """Find notes matching a query and having all ``tags``, optionally within a folder."""
         ...
 
     def read(self, path: str) -> str:
         """Return a note's text."""
         ...
+
+
+class KnowledgeBase(KnowledgeReader, Protocol):
+    """Searches, reads and writes knowledge-base notes."""
 
     def write(self, path: str, text: str) -> None:
         """Write a note."""
@@ -185,6 +191,18 @@ class Skill(Protocol):
 
     def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
         """Execute the skill."""
+        ...
+
+
+class TaskNamer(Protocol):
+    """Suggests a short slug for a new task note's file name.
+
+    The reply is untrusted: the task store cleans it (``ids.slugify``) and falls back to a slug
+    of its own when this raises or gives nothing usable.
+    """
+
+    def suggest_slug(self, title: str, body: str) -> str:
+        """A few words naming the request in ``title`` / ``body``."""
         ...
 
 

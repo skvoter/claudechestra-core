@@ -11,10 +11,12 @@ left ``running`` by a crash is failed by the orchestrator on the first cycle.
 
 import logging
 import os
+import queue
 import shutil
 import signal
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -29,10 +31,11 @@ from claudechestra import __version__
 from claudechestra.config import CoreConfig, default_config_path
 from claudechestra.events import EVENTS_DIR, JsonlEventLog, RecordingNotifier
 from claudechestra.ids import new_run_id, random_suffix
-from claudechestra.interfaces import Notifier, Planner, RunContext, RunLog
+from claudechestra.interfaces import Notifier, Planner, RunContext, RunLog, TaskNamer
 from claudechestra.models import STATUS_FILE, Event, EventKind, ModuleStatus
 from claudechestra.modules.loader import LoadReport, Which, discover, load_modules
 from claudechestra.modules.registry import SkillRegistry
+from claudechestra.naming import make_claude_namer
 from claudechestra.notify import LogNotifier
 from claudechestra.orchestrator import Orchestrator
 from claudechestra.planner.claude import make_claude_planner
@@ -73,6 +76,8 @@ class RunDeps:
     clock: Callable[[], datetime] = _now
     planner: Planner | None = None
     """``None`` builds the Claude planner from the Keychain key. [Guess] tests and e2e only."""
+    namer: TaskNamer | None = None
+    """``None`` builds the Claude task namer from the Keychain key (tests pass a fake)."""
     log_file: Path | None = None
     """``None`` means ``home / LOG_FILE``."""
 
@@ -99,12 +104,20 @@ class Cycle(Protocol):
 
 class Daemon:
     def __init__(
-        self, *, sync: VaultSync, poller: Cycle, poll_interval_s: float, status: StatusTracker
+        self,
+        *,
+        sync: VaultSync,
+        poller: Cycle,
+        poll_interval_s: float,
+        status: StatusTracker,
+        timer: Callable[[], float] = time.monotonic,
     ) -> None:
         self._sync = sync
         self._poller = poller
         self._interval = poll_interval_s
         self._status = status
+        self._timer = timer
+        self._cycles = 0
 
     def startup(self) -> None:
         """Write the first status; abort a rebase a crash left in progress, so a pull can work."""
@@ -113,10 +126,17 @@ class Daemon:
             log.warning("aborted a stale rebase in the vault")
 
     def run_cycle(self) -> CycleReport:
+        self._cycles += 1
+        log.debug("cycle %d started", self._cycles)
+        start = self._timer()
         report = self._poller.run_cycle()
+        took = self._timer() - start
         self._status.cycle_done(report)
         log.info(
-            "cycle: pull=%s paused=%s handled=%d failed=%d archived=%d committed=%s push=%s",
+            "cycle %d done in %.1fs: pull=%s paused=%s handled=%d failed=%d archived=%d"
+            " committed=%s push=%s",
+            self._cycles,
+            took,
             "ok" if report.pull.ok else "failed",
             report.paused,
             len(report.handled),
@@ -139,6 +159,8 @@ class Daemon:
                     self.run_cycle()
                 except Exception:
                     log.exception("poll cycle failed; trying again next cycle")
+                if not stop.is_set():
+                    log.debug("sleeping %g s", self._interval)
                 stop.wait(self._interval)
         finally:
             stop.set()
@@ -164,13 +186,19 @@ def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
             for m in report.modules
         ],
     )
+    # The planner reads notes through its own KB instance, so its lookups never mix with
+    # the runner's recorded writes; it gets only the read-only view.
     planner = deps.planner or make_claude_planner(
-        deps.secrets, config.planner_model, config.output_root
+        deps.secrets,
+        config.planner_model,
+        config.output_root,
+        kb=MarkdownKnowledgeBase(config.vault),
     )
 
     vault = config.vault
     sync = VaultSync(vault)
-    store = MarkdownTaskStore(vault, clock, is_committed=sync.is_committed)
+    namer = deps.namer or make_claude_namer(deps.secrets, config.namer_model)
+    store = MarkdownTaskStore(vault, clock, is_committed=sync.is_committed, namer=namer)
     run_logs, sync_notes = RecordedPaths(), RecordedPaths()
     runner = LocalRunner(
         skills=registry,
@@ -249,8 +277,13 @@ def _report_modules(
         notifier.notify(Event(ts=clock(), kind=EventKind.MODULE_DISABLED, message=problem))
 
 
-def configure_logging(log_file: Path, *, stderr: bool) -> list[logging.Handler]:
-    """Log the ``claudechestra`` loggers to a rotating file (and stderr); returns the handlers."""
+def configure_logging(
+    log_file: Path, *, stderr: bool, level: str = "INFO"
+) -> list[logging.Handler]:
+    """Log the ``claudechestra`` loggers at ``level`` to a rotating file (and stderr).
+
+    Returns the handlers.
+    """
     log_file.parent.mkdir(parents=True, exist_ok=True)
     handlers: list[logging.Handler] = [
         RotatingFileHandler(
@@ -260,7 +293,7 @@ def configure_logging(log_file: Path, *, stderr: bool) -> list[logging.Handler]:
     if stderr:
         handlers.append(logging.StreamHandler(sys.stderr))
     logger = logging.getLogger("claudechestra")
-    logger.setLevel(logging.INFO)
+    logger.setLevel(level)
     formatter = logging.Formatter(LOG_FORMAT)
     for handler in handlers:
         handler.setFormatter(formatter)
@@ -269,16 +302,33 @@ def configure_logging(log_file: Path, *, stderr: bool) -> list[logging.Handler]:
 
 
 def install_stop_handlers(stop: threading.Event) -> Callable[[], None]:
-    """SIGTERM and SIGINT set ``stop``; returns a function that restores the old handlers."""
+    """SIGTERM and SIGINT set ``stop``; returns a function that restores the old handlers.
+
+    The signal handler only queues the signal (``SimpleQueue.put`` is reentrant). Python runs it
+    on the main thread between any two bytecodes, so the main thread may be inside a log call
+    (logging again there re-enters the file handler) or holding ``stop``'s non-reentrant lock
+    inside ``Event.wait`` (``stop.set()`` there would hang). A watcher thread logs the first
+    signal, then sets ``stop``; later signals are ignored.
+    """
+    signals: queue.SimpleQueue[signal.Signals | None] = queue.SimpleQueue()
 
     def handler(signum: int, frame: FrameType | None) -> None:
-        log.info("received %s, stopping after the current cycle", signal.Signals(signum).name)
-        stop.set()
+        signals.put(signal.Signals(signum))
 
+    def watch() -> None:
+        received = signals.get()
+        if received is not None:
+            log.info("received %s, stopping after the current cycle", received.name)
+            stop.set()
+
+    watcher = threading.Thread(target=watch, name="claudechestra-stop", daemon=True)
+    watcher.start()
     old = {s: signal.signal(s, handler) for s in (signal.SIGTERM, signal.SIGINT)}
 
     def restore() -> None:
         for s, previous in old.items():
             signal.signal(s, previous)
+        signals.put(None)
+        watcher.join()
 
     return restore

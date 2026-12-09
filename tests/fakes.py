@@ -13,6 +13,7 @@ from claudechestra.models import (
     CommandRecord,
     Event,
     EventKind,
+    NoteRef,
     Plan,
     Risk,
     RunResult,
@@ -24,6 +25,7 @@ from claudechestra.models import (
 )
 from claudechestra.modules.loader import LoadReport, ModuleReport
 from claudechestra.modules.registry import SkillRegistry
+from claudechestra.vault.kb import KBPathError
 from claudechestra.vault.note import (
     SectionName,
     parse_note,
@@ -105,6 +107,21 @@ def _section(name: str) -> SectionName:
     if name == "Result":
         return "Result"
     raise ValueError(f"unknown section {name!r}")
+
+
+class FakeNamer:
+    """``TaskNamer`` that returns a fixed slug (or raises) and records each call."""
+
+    def __init__(self, slug: str = "slug", *, fail: bool = False) -> None:
+        self.slug = slug
+        self.fail = fail
+        self.calls: list[tuple[str, str]] = []
+
+    def suggest_slug(self, title: str, body: str) -> str:
+        self.calls.append((title, body))
+        if self.fail:
+            raise RuntimeError("namer unavailable")
+        return self.slug
 
 
 class FakePlanner:
@@ -457,3 +474,39 @@ class FakeMessagesClient:
         if isinstance(response, Exception):
             raise response
         return response
+
+
+class FakeKnowledgeReader:
+    """In-memory `KnowledgeReader`: notes by KB-relative path; records every call.
+
+    It has no ``write``, so anything holding it cannot change notes. ``search`` matches a
+    path when every query term is in its text and every tag is in its ``#tags``.
+    """
+
+    def __init__(self, notes: dict[str, str] | None = None) -> None:
+        self.notes = dict(notes or {})
+        self.calls: list[tuple[str, object]] = []
+
+    def search(
+        self, query: str, scope: str | None = None, tags: Sequence[str] = ()
+    ) -> list[NoteRef]:
+        self.calls.append(("search", (query, scope, tuple(tags))))
+        if any("." in t for t in tags):
+            raise ValueError(f"invalid tag {tags[0]!r}")
+        terms = query.lower().split()
+        return [
+            NoteRef(path=p, title=p.rsplit("/", 1)[-1].removesuffix(".md"), tags=tuple(tags))
+            for p, text in sorted(self.notes.items())
+            if (scope is None or p.startswith(f"{scope}/"))
+            and all(t in text.lower() for t in terms)
+            and all(f"#{t}" in text for t in tags)
+        ]
+
+    def read(self, path: str) -> str:
+        self.calls.append(("read", path))
+        if path.startswith(".."):
+            raise KBPathError(f"path is outside KB/: {path!r}")
+        try:
+            return self.notes[path]
+        except KeyError:
+            raise FileNotFoundError(path) from None

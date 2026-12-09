@@ -7,19 +7,25 @@ notes may be acted on. An uncommitted inbox note waits in the Inbox; a task note
 changes the agent did not make itself is *held* (not returned, not archived) until the owner
 commits it, so the agent never commits the owner's edits under its own name.
 
+An inbox note without frontmatter is a plain request: on pickup it is written to ``Agent/Tasks/``
+with ``status: new`` and ``created`` (the pickup time) added in front of the owner's text.
+
 ``MarkdownTaskReader`` is the read-only view for monitoring: it lists and reads notes in all three
 folders and has no way to change them.
 """
 
 import logging
 import os
+import re
 import tempfile
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import get_args
 
+from claudechestra.ids import next_task_number, slugify, task_note_name
+from claudechestra.interfaces import TaskNamer
 from claudechestra.models import Task, TaskEntry, TaskFolder, TaskStatus
 from claudechestra.vault import note
 
@@ -27,6 +33,9 @@ INBOX = "Agent/Inbox"
 TASKS = "Agent/Tasks"
 ARCHIVE = "Agent/Archive"
 FOLDERS: dict[TaskFolder, str] = {"inbox": INBOX, "tasks": TASKS, "archive": ARCHIVE}
+DATED_FOLDERS = (TASKS, ARCHIVE)
+"""Folders whose notes live in ``<YYYY-MM-DD>/`` day folders (older notes may sit at the top)."""
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 ARCHIVE_AFTER = timedelta(days=7)
 """Finished tasks move to the archive once their file is older than this (by mtime)."""
 
@@ -59,10 +68,12 @@ class MarkdownTaskStore:
         clock: Callable[[], datetime],
         *,
         is_committed: Callable[[str], bool],
+        namer: TaskNamer,
     ) -> None:
         self._vault = vault
         self._clock = clock
         self._is_committed = is_committed
+        self._namer = namer
         self._touched: dict[str, None] = {}
         self._skipped: list[SkippedNote] = []
         self._held: list[str] = []
@@ -78,15 +89,9 @@ class MarkdownTaskStore:
         self._skipped = []
         self._held = []
         for rel in _list_notes(self._vault, INBOX):
-            task = self._parse(rel)
-            if task is None or task.status is not TaskStatus.NEW:
-                continue
-            if self._is_committed(rel):
-                self._move(rel, TASKS)
-            else:
-                log.debug("inbox note %s waits until the owner commits it", rel)
+            self._pick_up(rel)
         tasks = []
-        for rel in _list_notes(self._vault, TASKS):
+        for rel in _list_notes(self._vault, TASKS, days=True):
             task = self._parse(rel)
             if task is None or task.status not in _ACTIONABLE:
                 continue
@@ -139,16 +144,28 @@ class MarkdownTaskStore:
     # --- housekeeping ----------------------------------------------------------------------
 
     def archive(self, now: datetime | None = None) -> list[str]:
-        """Move done/failed/rejected notes untouched for 7 days to ``Agent/Archive/``."""
+        """Move done/failed/rejected notes untouched for 7 days to ``Agent/Archive/<day>/``.
+
+        A note keeps its day folder; an older note directly in ``Agent/Tasks/`` goes to the day
+        of its file mtime. A day folder left empty is removed.
+        """
         cutoff = ((now or self._clock()) - ARCHIVE_AFTER).timestamp()
         self._skipped = []
         moved = []
-        for rel in _list_notes(self._vault, TASKS):
+        for rel in _list_notes(self._vault, TASKS, days=True):
             task = self._parse(rel)
             if task is None or task.status not in _FINISHED or not self._settled(rel):
                 continue
-            if (self._vault / rel).stat().st_mtime < cutoff:
-                moved.append(self._move(rel, ARCHIVE))
+            mtime = (self._vault / rel).stat().st_mtime
+            if mtime >= cutoff:
+                continue
+            parent = PurePosixPath(rel).parent
+            dated = str(parent) != TASKS
+            day = parent.name if dated else f"{datetime.fromtimestamp(mtime):%Y-%m-%d}"
+            target = self._free_target(f"{ARCHIVE}/{day}", PurePosixPath(rel).name)
+            moved.append(self._move(rel, target))
+            if dated and not any((self._vault / parent).iterdir()):
+                (self._vault / parent).rmdir()
         return moved
 
     def touched_paths(self) -> list[str]:
@@ -160,6 +177,61 @@ class MarkdownTaskStore:
         self._touched.clear()
 
     # --- internals -------------------------------------------------------------------------
+
+    def _pick_up(self, rel: str) -> None:
+        """Move a committed inbox request to ``Agent/Tasks/<day>/<number>-<created>-<slug>.md``.
+
+        A plain note (no frontmatter) gains ``status: new`` and ``created`` on the way.
+        """
+        text = _read_or_skip(self._vault, rel, self._skipped)
+        if text is None:
+            return
+        plain = not note.has_frontmatter(text)
+        if plain and not text.strip():
+            return
+        task = None if plain else _parse_text_or_skip(rel, text, self._skipped)
+        if not plain and (task is None or task.status is not TaskStatus.NEW):
+            return
+        if not self._is_committed(rel):
+            log.debug("inbox note %s waits until the owner commits it", rel)
+            return
+        now = self._clock()
+        if plain:
+            text = note.add_frontmatter(text, created=now)
+            task = note.parse_note(rel, text)
+        assert task is not None
+        target = self._new_task_path(rel, task, now)
+        if plain:
+            _atomic_write(self._vault / target, text)
+            (self._vault / rel).unlink()
+            self._touch(rel)
+            self._touch(target)
+        else:
+            self._move(rel, target)
+        log.info("picked up %s as %s%s", rel, target, " (no frontmatter; added)" if plain else "")
+
+    def _new_task_path(self, rel: str, task: Task, now: datetime) -> str:
+        """``Agent/Tasks/<pickup day>/<next number>-<created>-<slug>.md`` (clash-safe)."""
+        names = [
+            PurePosixPath(n).name
+            for folder in (TASKS, ARCHIVE)
+            for n in _list_notes(self._vault, folder, days=True)
+        ]
+        name = task_note_name(next_task_number(names), task.created, self._slug(rel, task))
+        return self._free_target(f"{TASKS}/{now.astimezone():%Y-%m-%d}", name)
+
+    def _slug(self, rel: str, task: Task) -> str:
+        """Claude's slug, cleaned; else from the note's heading, its text, or ``task``."""
+        try:
+            slug = slugify(self._namer.suggest_slug(task.title, task.body))
+        except Exception as e:  # any namer failure must not block pickup
+            log.warning("no slug from the namer for %s (%s); using the note's text", rel, e)
+        else:
+            if slug:
+                return slug
+            log.warning("namer gave no usable slug for %s; using the note's text", rel)
+        has_heading = task.title != PurePosixPath(rel).stem
+        return (slugify(task.title) if has_heading else "") or slugify(task.body) or "task"
 
     def _settled(self, rel: str) -> bool:
         """Committed, or changed only by the agent itself (e.g. after a failed commit)."""
@@ -176,30 +248,25 @@ class MarkdownTaskStore:
         path = self._vault / task_id
         if path.is_file() and _read(path) == text:
             return
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(text.encode("utf-8"))
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        _atomic_write(path, text)
         self._touch(task_id)
 
-    def _move(self, rel: str, folder: str) -> str:
-        """Move a note into ``folder`` without overwriting; return its new vault-relative path."""
-        (self._vault / folder).mkdir(parents=True, exist_ok=True)
-        name = Path(rel)
-        target = f"{folder}/{name.name}"
-        n = 2
-        while (self._vault / target).exists():
-            target = f"{folder}/{name.stem}-{n}{name.suffix}"
-            n += 1
+    def _move(self, rel: str, target: str) -> str:
+        """Rename note ``rel`` to the free path ``target``; return ``target``."""
         os.rename(self._vault / rel, self._vault / target)
         self._touch(rel)
         self._touch(target)
+        return target
+
+    def _free_target(self, folder: str, name: str) -> str:
+        """``<folder>/<name>``, or ``<stem>-2.md``, ... if that is taken; creates ``folder``."""
+        (self._vault / folder).mkdir(parents=True, exist_ok=True)
+        path = PurePosixPath(name)
+        target = f"{folder}/{name}"
+        n = 2
+        while (self._vault / target).exists():
+            target = f"{folder}/{path.stem}-{n}{path.suffix}"
+            n += 1
         return target
 
     def _touch(self, rel: str) -> None:
@@ -229,7 +296,8 @@ class MarkdownTaskReader:
         self._skipped = []
         entries = []
         for folder in folders:
-            for rel in _list_notes(self._vault, FOLDERS[folder]):
+            path = FOLDERS[folder]
+            for rel in _list_notes(self._vault, path, days=path in DATED_FOLDERS):
                 task = _parse_or_skip(self._vault, rel, self._skipped)
                 if task is not None and (statuses is None or task.status in statuses):
                     entries.append(self._entry(task, folder))
@@ -267,12 +335,16 @@ class MarkdownTaskReader:
 
 
 def checked_note_path(vault: Path, task_id: str, folders: Sequence[str]) -> Path:
-    """The path of note ``task_id``, which must be ``<folder>/<name>.md`` for one of ``folders``.
+    """The path of note ``task_id``: ``<folder>/<name>.md`` for one of ``folders``, or
+    ``<folder>/<YYYY-MM-DD>/<name>.md`` for one of them that has day folders (Tasks, Archive).
 
-    Refuses ``..``, hidden names, subfolders and symlinks that resolve outside the folder, so an
-    untrusted id (e.g. from a monitoring URL) can never reach another file.
+    Refuses ``..``, hidden names, other subfolders and symlinks that resolve outside that folder,
+    so an untrusted id (e.g. from a monitoring URL) can never reach another file.
     """
-    folder, _, name = task_id.rpartition("/")
+    parent, _, name = task_id.rpartition("/")
+    folder, _, day = parent.rpartition("/")
+    if not (folder in folders and folder in DATED_FOLDERS and _DAY.fullmatch(day)):
+        folder, day = parent, ""
     if (
         folder not in folders
         or not name.endswith(".md")
@@ -280,31 +352,69 @@ def checked_note_path(vault: Path, task_id: str, folders: Sequence[str]) -> Path
         or "\\" in name
         or name in (".", "..")
     ):
-        allowed = " or ".join(f"{f}/<name>.md" for f in folders)
-        raise TaskIdError(f"task id must be {allowed}: {task_id!r}")
+        forms = [f"{f}/<name>.md" for f in folders]
+        forms += [f"{f}/<YYYY-MM-DD>/<name>.md" for f in folders if f in DATED_FOLDERS]
+        raise TaskIdError(f"task id must be {' or '.join(forms)}: {task_id!r}")
     path = vault / task_id
-    if path.resolve().parent != vault.resolve() / folder:
-        raise TaskIdError(f"task id resolves outside {folder}: {task_id!r}")
+    if path.resolve().parent != vault.resolve() / folder / day:
+        raise TaskIdError(f"task id resolves outside {parent}: {task_id!r}")
     return path
 
 
-def _list_notes(vault: Path, folder: str) -> Iterator[str]:
-    """Vault-relative paths of ``*.md`` files directly in ``folder``, sorted."""
+def _list_notes(vault: Path, folder: str, *, days: bool = False) -> Iterator[str]:
+    """Vault-relative paths of ``*.md`` files directly in ``folder``, sorted; with ``days``,
+    then those in its ``YYYY-MM-DD`` subfolders (symlinked ones skipped), sorted by day."""
     path = vault / folder
     if not path.is_dir():
         return
-    for child in sorted(path.iterdir()):
+    children = sorted(path.iterdir())
+    for child in children:
         if child.suffix == ".md" and not child.name.startswith(".") and child.is_file():
             yield f"{folder}/{child.name}"
+    if days:
+        for child in children:
+            if _DAY.fullmatch(child.name) and child.is_dir() and not child.is_symlink():
+                yield from _list_notes(vault, f"{folder}/{child.name}")
 
 
 def _parse_or_skip(vault: Path, rel: str, skipped: list[SkippedNote]) -> Task | None:
+    text = _read_or_skip(vault, rel, skipped)
+    return None if text is None else _parse_text_or_skip(rel, text, skipped)
+
+
+def _read_or_skip(vault: Path, rel: str, skipped: list[SkippedNote]) -> str | None:
     try:
-        return note.parse_note(rel, _read(vault / rel))
-    except (note.NoteFormatError, UnicodeDecodeError) as e:
-        log.warning("skipping unreadable note %s: %s", rel, e)
-        skipped.append(SkippedNote(rel, str(e)))
+        return _read(vault / rel)
+    except UnicodeDecodeError as e:
+        _skip(rel, e, skipped)
         return None
+
+
+def _parse_text_or_skip(rel: str, text: str, skipped: list[SkippedNote]) -> Task | None:
+    try:
+        return note.parse_note(rel, text)
+    except note.NoteFormatError as e:
+        _skip(rel, e, skipped)
+        return None
+
+
+def _skip(rel: str, error: Exception, skipped: list[SkippedNote]) -> None:
+    log.warning("skipping unreadable note %s: %s", rel, error)
+    skipped.append(SkippedNote(rel, str(error)))
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` via a temp file in the same folder and a rename."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _read(path: Path) -> str:

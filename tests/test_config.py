@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from claudechestra.config import (
+    DEFAULT_NAMER_MODEL,
     DEFAULT_PLANNER_MODEL,
     ConfigError,
     CoreConfig,
@@ -38,6 +39,7 @@ def test_minimal_config_loads_with_defaults(tmp_path: Path, home: Path) -> None:
         allowed_inputs=[home / "Music", home / "Movies", home / "Downloads"],
         run_timeout_s=1800,
         planner_model=DEFAULT_PLANNER_MODEL,
+        namer_model=DEFAULT_NAMER_MODEL,
         enabled_modules=[],
         modules={},
         monitoring={},
@@ -53,6 +55,7 @@ output_root = "/out"
 allowed_inputs = ["~/Bounces", "/Volumes/Media"]
 run_timeout_s = 600
 planner_model = "claude-sonnet-5-5"
+namer_model = "claude-sonnet-5-5"
 enabled_modules = ["audio"]
 
 [modules.audio]
@@ -68,6 +71,7 @@ max_tokens = 1000
     assert config.allowed_inputs == [home / "Bounces", Path("/Volumes/Media")]
     assert config.run_timeout_s == 600
     assert config.planner_model == "claude-sonnet-5-5"
+    assert config.namer_model == "claude-sonnet-5-5"
     assert config.enabled_modules == ["audio"]
     assert config.modules == {"audio": {"lufs": -14, "max_tokens": 1000}}
 
@@ -221,3 +225,25 @@ def test_merge_does_not_mutate_inputs() -> None:
 
     assert defaults == DEFAULTS
     assert overrides == {"lufs": -14}
+
+
+def test_log_level_defaults_to_info(tmp_path: Path, home: Path) -> None:
+    assert load_config(write_config(tmp_path, 'vault = "~/Vault"\n'), home).log_level == "INFO"
+
+
+@pytest.mark.parametrize("level", ["DEBUG", "INFO", "WARNING"])
+def test_log_level_accepts_known_levels(tmp_path: Path, home: Path, level: str) -> None:
+    path = write_config(tmp_path, f'vault = "~/Vault"\nlog_level = "{level}"\n')
+
+    assert load_config(path, home).log_level == level
+
+
+def test_log_level_rejects_unknown(tmp_path: Path, home: Path) -> None:
+    path = write_config(tmp_path, 'vault = "~/Vault"\nlog_level = "TRACE"\n')
+
+    with pytest.raises(ConfigError, match="log_level"):
+        load_config(path, home)
+
+
+def test_namer_model_default_is_haiku() -> None:
+    assert DEFAULT_NAMER_MODEL == "claude-haiku-5-5"

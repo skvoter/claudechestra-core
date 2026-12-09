@@ -9,9 +9,16 @@ from claudechestra.interfaces import TaskSource, TaskStore
 from claudechestra.models import TaskStatus
 from claudechestra.vault import note
 from claudechestra.vault.store import MarkdownTaskStore, TaskIdError
+from tests.fakes import FakeNamer
 from tests.vault.notes import NOW, age, note_text, put, read
 
 FIXTURES = Path(__file__).parent / "fixtures"
+DAY = "Agent/Tasks/2026-12-20"
+"""Pickup day folder for ``NOW``."""
+PICKED = f"{DAY}/0001-20261205-2110-slug.md"
+"""Where the first ``note_text("new")`` picked up at ``NOW`` lands (``FakeNamer`` slug)."""
+PLAIN = f"{DAY}/0001-20261220-1200-slug.md"
+"""Where the first plain note picked up at ``NOW`` lands."""
 
 
 def fixture(name: str) -> str:
@@ -33,9 +40,14 @@ def vault(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def store(vault: Path) -> MarkdownTaskStore:
+def namer() -> FakeNamer:
+    return FakeNamer("slug")
+
+
+@pytest.fixture
+def store(vault: Path, namer: FakeNamer) -> MarkdownTaskStore:
     vault.mkdir()
-    return MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=always_committed)
+    return MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=always_committed, namer=namer)
 
 
 # --- poll: inbox pickup --------------------------------------------------------------------
@@ -48,8 +60,8 @@ def test_inbox_new_note_is_moved_and_returned(vault: Path, store: MarkdownTaskSt
     tasks = store.poll()
 
     assert not (vault / "Agent/Inbox/x.md").exists()
-    assert read(vault / "Agent/Tasks/x.md") == text
-    assert [t.id for t in tasks] == ["Agent/Tasks/x.md"]
+    assert read(vault / PICKED) == text
+    assert [t.id for t in tasks] == [PICKED]
     assert tasks[0].status is TaskStatus.NEW
 
 
@@ -61,7 +73,7 @@ def test_inbox_note_with_other_status_is_left_alone(vault: Path, store: Markdown
     assert store.touched_paths() == []
 
 
-def test_inbox_name_clash_gets_suffix_and_overwrites_nothing(
+def test_repeated_inbox_name_gets_new_numbers_and_overwrites_nothing(
     vault: Path, store: MarkdownTaskStore
 ) -> None:
     original = note_text("done", "Original")
@@ -72,8 +84,8 @@ def test_inbox_name_clash_gets_suffix_and_overwrites_nothing(
     store.poll()
 
     assert read(vault / "Agent/Tasks/x.md") == original
-    assert store.get("Agent/Tasks/x-2.md").title == "Second"
-    assert store.get("Agent/Tasks/x-3.md").title == "Third"
+    assert store.get(PICKED).title == "Second"
+    assert store.get(f"{DAY}/0002-20261205-2110-slug.md").title == "Third"
 
 
 def test_inbox_subfolders_dotfiles_and_non_md_ignored(
@@ -87,8 +99,15 @@ def test_inbox_subfolders_dotfiles_and_non_md_ignored(
     assert not (vault / "Agent/Tasks").exists() or list((vault / "Agent/Tasks").iterdir()) == []
 
 
-def test_corrupt_inbox_note_stays_in_inbox(vault: Path, store: MarkdownTaskStore) -> None:
-    put(vault, "Agent/Inbox/bad.md", "no frontmatter\n")
+@pytest.mark.parametrize(
+    "text",
+    ["---\nstatus: [\n---\n", "---\nstatus: new\n", "---\nstatus: new\n---\nno created\n"],
+    ids=["bad-yaml", "unclosed", "invalid-fields"],
+)
+def test_corrupt_inbox_note_stays_in_inbox(
+    vault: Path, store: MarkdownTaskStore, text: str
+) -> None:
+    put(vault, "Agent/Inbox/bad.md", text)
 
     assert store.poll() == []
     assert (vault / "Agent/Inbox/bad.md").exists()
@@ -104,15 +123,17 @@ def test_uncommitted_inbox_note_waits(vault: Path) -> None:
     put(vault, "Agent/Inbox/a.md", text)
     put(vault, "Agent/Inbox/b.md", note_text("new"))
     store = MarkdownTaskStore(
-        vault, clock=lambda: NOW, is_committed=lambda rel: rel != "Agent/Inbox/a.md"
+        vault,
+        clock=lambda: NOW,
+        is_committed=lambda rel: rel != "Agent/Inbox/a.md",
+        namer=FakeNamer(),
     )
 
     tasks = store.poll()
 
     assert read(vault / "Agent/Inbox/a.md") == text
-    assert not (vault / "Agent/Tasks/a.md").exists()
-    assert [t.id for t in tasks] == ["Agent/Tasks/b.md"]
-    assert store.touched_paths() == ["Agent/Inbox/b.md", "Agent/Tasks/b.md"]
+    assert [t.id for t in tasks] == [PICKED]
+    assert store.touched_paths() == ["Agent/Inbox/b.md", PICKED]
     assert store.skipped == []
 
 
@@ -120,30 +141,117 @@ def test_waiting_inbox_note_picked_up_once_committed(vault: Path) -> None:
     vault.mkdir()
     put(vault, "Agent/Inbox/a.md", note_text("new"))
     committed: set[str] = set()
-    store = MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=committed.__contains__)
+    store = MarkdownTaskStore(
+        vault, clock=lambda: NOW, is_committed=committed.__contains__, namer=FakeNamer()
+    )
 
     assert store.poll() == []
     committed.add("Agent/Inbox/a.md")
     tasks = store.poll()
 
-    assert [t.id for t in tasks] == ["Agent/Tasks/a.md"]
+    assert [t.id for t in tasks] == [PICKED]
     assert not (vault / "Agent/Inbox/a.md").exists()
 
 
 def test_predicate_asked_only_for_new_inbox_notes(vault: Path) -> None:
     vault.mkdir()
     put(vault, "Agent/Inbox/approved.md", note_text("approved"))
-    put(vault, "Agent/Inbox/bad.md", "nope\n")
+    put(vault, "Agent/Inbox/bad.md", "---\nstatus: [\n---\n")
     put(vault, "Agent/Inbox/new.md", note_text("new"))
+    put(vault, "Agent/Inbox/plain.md", "a request\n")
     asked: list[str] = []
 
     def is_committed(rel: str) -> bool:
         asked.append(rel)
         return True
 
-    MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=is_committed).poll()
+    MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=is_committed, namer=FakeNamer()).poll()
 
-    assert asked == ["Agent/Inbox/new.md"]
+    assert asked == ["Agent/Inbox/new.md", "Agent/Inbox/plain.md"]
+
+
+# --- plain inbox notes (no frontmatter) ---------------------------------------------------
+
+
+def test_plain_inbox_note_becomes_new_task(vault: Path, store: MarkdownTaskStore) -> None:
+    put(vault, "Agent/Inbox/init.md", "tell me what skills do you have\n")
+
+    tasks = store.poll()
+
+    assert [(t.id, t.status, t.created) for t in tasks] == [(PLAIN, TaskStatus.NEW, NOW)]
+    assert tasks[0].body == "tell me what skills do you have"
+    assert not (vault / "Agent/Inbox/init.md").exists()
+    assert store.touched_paths() == ["Agent/Inbox/init.md", PLAIN]
+    assert store.skipped == []
+
+
+def test_plain_inbox_note_text_is_kept(vault: Path, store: MarkdownTaskStore) -> None:
+    text = "# Master it\r\n\r\nLoud, please.  \r\n"
+    put(vault, "Agent/Inbox/m.md", text)
+
+    store.poll()
+
+    assert read(vault / PLAIN) == note.add_frontmatter(text, created=NOW)
+    assert not list((vault / DAY).glob(".*"))
+
+
+def test_plain_inbox_note_overwrites_nothing(vault: Path, store: MarkdownTaskStore) -> None:
+    existing = put(vault, "Agent/Tasks/init.md", note_text("done"))
+    put(vault, "Agent/Inbox/init.md", "again\n")
+
+    store.poll()
+
+    assert read(existing) == note_text("done")
+    assert read(vault / PLAIN).endswith("---\nagain\n")
+
+
+def test_uncommitted_plain_inbox_note_waits(vault: Path) -> None:
+    vault.mkdir()
+    put(vault, "Agent/Inbox/init.md", "hello\n")
+    committed: set[str] = set()
+    store = MarkdownTaskStore(
+        vault, clock=lambda: NOW, is_committed=committed.__contains__, namer=FakeNamer()
+    )
+
+    assert store.poll() == []
+    assert (vault / "Agent/Inbox/init.md").exists()
+    assert store.touched_paths() == []
+    assert store.skipped == []
+
+    committed.add("Agent/Inbox/init.md")
+
+    assert [t.id for t in store.poll()] == [PLAIN]
+
+
+def test_blank_plain_inbox_note_is_ignored(vault: Path, store: MarkdownTaskStore) -> None:
+    put(vault, "Agent/Inbox/empty.md", "\n  \n")
+
+    assert store.poll() == []
+    assert (vault / "Agent/Inbox/empty.md").exists()
+    assert store.touched_paths() == []
+    assert store.skipped == []
+
+
+def test_undecodable_inbox_note_is_skipped(vault: Path, store: MarkdownTaskStore) -> None:
+    vault.joinpath("Agent/Inbox").mkdir(parents=True)
+    (vault / "Agent/Inbox/bin.md").write_bytes(b"\xff\xfe not text\n")
+
+    assert store.poll() == []
+    assert (vault / "Agent/Inbox/bin.md").exists()
+    assert [s.path for s in store.skipped] == ["Agent/Inbox/bin.md"]
+
+
+def test_plain_inbox_note_logs_pickup(
+    vault: Path, store: MarkdownTaskStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    put(vault, "Agent/Inbox/init.md", "hi\n")
+
+    with caplog.at_level(logging.INFO, logger="claudechestra.vault.store"):
+        store.poll()
+
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("INFO", f"picked up Agent/Inbox/init.md as {PLAIN} (no frontmatter; added)")
+    ]
 
 
 def test_poll_returns_actionable_statuses_only(vault: Path, store: MarkdownTaskStore) -> None:
@@ -314,6 +422,12 @@ def test_get_missing_raises_file_not_found(store: MarkdownTaskStore) -> None:
         "Agent\\Tasks\\x.md",
         "Agent/Tasks/..\\x.md",
         "",
+        "Agent/Tasks/2026-12-20/sub/x.md",
+        "Agent/Tasks/notadate/x.md",
+        "Agent/Tasks/2026-12-20/../x.md",
+        "Agent/Tasks/2026-13-45x/x.md",
+        "Agent/Tasks/2026-12-20/.x.md",
+        "Agent/Archive/2026-12-20/x.md",
     ],
 )
 def test_bad_task_id_raises(vault: Path, store: MarkdownTaskStore, task_id: str) -> None:
@@ -360,9 +474,9 @@ def test_archive_moves_only_old_finished_tasks(vault: Path, store: MarkdownTaskS
     moved = store.archive()
 
     assert moved == [
-        "Agent/Archive/old_done.md",
-        "Agent/Archive/old_failed.md",
-        "Agent/Archive/old_rejected.md",
+        "Agent/Archive/2026-12-12/old_done.md",
+        "Agent/Archive/2026-12-12/old_failed.md",
+        "Agent/Archive/2026-12-12/old_rejected.md",
     ]
     remaining = sorted(p.name for p in (vault / "Agent/Tasks").iterdir())
     assert "old_done.md" not in remaining
@@ -374,7 +488,7 @@ def test_archive_uses_injected_clock(vault: Path, store: MarkdownTaskStore) -> N
     age(path, 0)
 
     assert store.archive(NOW + timedelta(days=6)) == []
-    assert store.archive(NOW + timedelta(days=8)) == ["Agent/Archive/x.md"]
+    assert store.archive(NOW + timedelta(days=8)) == ["Agent/Archive/2026-12-20/x.md"]
 
 
 def test_archive_default_now_comes_from_clock(vault: Path) -> None:
@@ -382,18 +496,21 @@ def test_archive_default_now_comes_from_clock(vault: Path) -> None:
     path = put(vault, "Agent/Tasks/x.md", note_text("rejected"))
     age(path, 0)
     store = MarkdownTaskStore(
-        vault, clock=lambda: NOW + timedelta(days=8), is_committed=always_committed
+        vault,
+        clock=lambda: NOW + timedelta(days=8),
+        is_committed=always_committed,
+        namer=FakeNamer(),
     )
 
-    assert store.archive() == ["Agent/Archive/x.md"]
+    assert store.archive() == ["Agent/Archive/2026-12-20/x.md"]
 
 
 def test_archive_name_clash_gets_suffix(vault: Path, store: MarkdownTaskStore) -> None:
-    put(vault, "Agent/Archive/x.md", "older archive\n")
+    put(vault, "Agent/Archive/2026-12-12/x.md", "older archive\n")
     age(put(vault, "Agent/Tasks/x.md", note_text("done")), 8)
 
-    assert store.archive() == ["Agent/Archive/x-2.md"]
-    assert read(vault / "Agent/Archive/x.md") == "older archive\n"
+    assert store.archive() == ["Agent/Archive/2026-12-12/x-2.md"]
+    assert read(vault / "Agent/Archive/2026-12-12/x.md") == "older archive\n"
 
 
 def test_archive_skips_corrupt_notes(vault: Path, store: MarkdownTaskStore) -> None:
@@ -416,9 +533,9 @@ def test_touched_paths_lists_both_sides_of_move(vault: Path, store: MarkdownTask
 
     assert store.touched_paths() == [
         "Agent/Inbox/a.md",
-        "Agent/Tasks/a.md",
+        PICKED,
         "Agent/Tasks/b.md",
-        "Agent/Archive/b.md",
+        "Agent/Archive/2026-12-12/b.md",
     ]
 
 
@@ -454,7 +571,10 @@ def test_uncommitted_task_note_is_held_and_not_returned(vault: Path) -> None:
     put(vault, "Agent/Tasks/a.md", note_text("approved"))
     put(vault, "Agent/Tasks/b.md", note_text("approved"))
     store = MarkdownTaskStore(
-        vault, clock=lambda: NOW, is_committed=committed_except("Agent/Tasks/a.md")
+        vault,
+        clock=lambda: NOW,
+        is_committed=committed_except("Agent/Tasks/a.md"),
+        namer=FakeNamer(),
     )
 
     assert [t.id for t in store.poll()] == ["Agent/Tasks/b.md"]
@@ -465,7 +585,9 @@ def test_held_is_reset_each_poll(vault: Path) -> None:
     vault.mkdir()
     put(vault, "Agent/Tasks/a.md", note_text("approved"))
     uncommitted = {"Agent/Tasks/a.md"}
-    store = MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=lambda r: r not in uncommitted)
+    store = MarkdownTaskStore(
+        vault, clock=lambda: NOW, is_committed=lambda r: r not in uncommitted, namer=FakeNamer()
+    )
     store.poll()
 
     uncommitted.clear()
@@ -478,17 +600,22 @@ def test_note_moved_from_inbox_is_not_held(vault: Path) -> None:
     vault.mkdir()
     put(vault, "Agent/Inbox/x.md", note_text("new"))
     store = MarkdownTaskStore(
-        vault, clock=lambda: NOW, is_committed=lambda rel: rel == "Agent/Inbox/x.md"
+        vault,
+        clock=lambda: NOW,
+        is_committed=lambda rel: rel == "Agent/Inbox/x.md",
+        namer=FakeNamer(),
     )
 
-    assert [t.id for t in store.poll()] == ["Agent/Tasks/x.md"]
+    assert [t.id for t in store.poll()] == [PICKED]
     assert store.held == []
 
 
 def test_agent_touched_note_is_not_held(vault: Path) -> None:
     vault.mkdir()
     put(vault, "Agent/Tasks/a.md", note_text("new"))
-    store = MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=lambda _: False)
+    store = MarkdownTaskStore(
+        vault, clock=lambda: NOW, is_committed=lambda _: False, namer=FakeNamer()
+    )
     store.update("Agent/Tasks/a.md", status=TaskStatus.APPROVED)  # agent's own, uncommitted
 
     assert [t.id for t in store.poll()] == ["Agent/Tasks/a.md"]
@@ -505,7 +632,7 @@ def test_non_actionable_notes_are_not_checked(vault: Path) -> None:
         asked.append(rel)
         return True
 
-    MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=is_committed).poll()
+    MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=is_committed, namer=FakeNamer()).poll()
 
     assert asked == ["Agent/Tasks/approved.md"]
 
@@ -515,18 +642,207 @@ def test_archive_skips_uncommitted_untouched_notes(vault: Path) -> None:
     for name in ("a", "b"):
         age(put(vault, f"Agent/Tasks/{name}.md", note_text("done")), days=8)
     store = MarkdownTaskStore(
-        vault, clock=lambda: NOW, is_committed=committed_except("Agent/Tasks/a.md")
+        vault,
+        clock=lambda: NOW,
+        is_committed=committed_except("Agent/Tasks/a.md"),
+        namer=FakeNamer(),
     )
 
-    assert store.archive() == ["Agent/Archive/b.md"]
+    assert store.archive() == ["Agent/Archive/2026-12-12/b.md"]
     assert (vault / "Agent/Tasks/a.md").exists()
 
 
 def test_archive_moves_agent_touched_uncommitted_note(vault: Path) -> None:
     vault.mkdir()
     put(vault, "Agent/Tasks/a.md", note_text("approved"))
-    store = MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=lambda _: False)
+    store = MarkdownTaskStore(
+        vault, clock=lambda: NOW, is_committed=lambda _: False, namer=FakeNamer()
+    )
     store.update("Agent/Tasks/a.md", status=TaskStatus.DONE)
     age(vault / "Agent/Tasks/a.md", days=8)
 
-    assert store.archive() == ["Agent/Archive/a.md"]
+    assert store.archive() == ["Agent/Archive/2026-12-12/a.md"]
+
+
+# --- pickup names: Agent/Tasks/<pickup day>/<number>-<created>-<slug>.md --------------------
+
+
+def test_plain_note_gets_dated_numbered_claude_name(vault: Path, namer: FakeNamer) -> None:
+    vault.mkdir()
+    namer.slug = "skills-and-intro"
+    store = MarkdownTaskStore(vault, clock=lambda: NOW, is_committed=always_committed, namer=namer)
+    put(vault, "Agent/Inbox/init.md", "tell me what skills do you have\n")
+
+    tasks = store.poll()
+
+    target = f"{DAY}/0001-20261220-1200-skills-and-intro.md"
+    assert [t.id for t in tasks] == [target]
+    assert "init" not in target
+    assert store.touched_paths() == ["Agent/Inbox/init.md", target]
+    assert namer.calls == [("init", "tell me what skills do you have")]
+
+
+def test_templated_note_named_from_created_and_moved_unchanged(
+    vault: Path, store: MarkdownTaskStore
+) -> None:
+    text = note_text("new", "Master the beat")
+    put(vault, "Agent/Inbox/x.md", text)
+
+    [task] = store.poll()
+
+    assert task.id == f"{DAY}/0001-20261205-2110-slug.md"
+    assert read(vault / task.id) == text
+    assert not (vault / "Agent/Inbox/x.md").exists()
+
+
+def test_number_follows_highest_in_tasks_and_archive(vault: Path, store: MarkdownTaskStore) -> None:
+    put(vault, "Agent/Archive/2026-12-01/0004-20261201-0900-old.md", note_text("done"))
+    put(vault, "Agent/Tasks/2026-12-10/0009-20261210-0900-mid.md", note_text("planned"))
+    put(vault, "Agent/Tasks/legacy.md", note_text("planned"))
+    put(vault, "Agent/Inbox/a.md", note_text("new", "A"))
+    put(vault, "Agent/Inbox/b.md", note_text("new", "B"))
+
+    store.poll()
+
+    assert sorted(p.name for p in (vault / DAY).iterdir()) == [
+        "0010-20261205-2110-slug.md",
+        "0011-20261205-2110-slug.md",
+    ]
+    assert store.get(f"{DAY}/0010-20261205-2110-slug.md").title == "A"
+
+
+def test_unsafe_claude_slug_is_cleaned(
+    vault: Path, namer: FakeNamer, store: MarkdownTaskStore
+) -> None:
+    namer.slug = "../../x  Y/"
+    put(vault, "Agent/Inbox/a.md", "do it\n")
+
+    [task] = store.poll()
+
+    assert task.id == f"{DAY}/0001-20261220-1200-x-y.md"
+
+
+@pytest.mark.parametrize(
+    ("text", "slug"),
+    [
+        ("# Master beat 042\n\nLoud.\n", "master-beat-042"),
+        ("tell me what skills you have today please\n", "tell-me-what-skills-you"),
+        ("???\n", "task"),
+    ],
+    ids=["title", "body", "nothing-usable"],
+)
+def test_namer_failure_falls_back_to_title_then_body(
+    vault: Path, text: str, slug: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    vault.mkdir()
+    store = MarkdownTaskStore(
+        vault, clock=lambda: NOW, is_committed=always_committed, namer=FakeNamer(fail=True)
+    )
+    put(vault, "Agent/Inbox/init.md", text)
+
+    with caplog.at_level(logging.WARNING, logger="claudechestra.vault.store"):
+        [task] = store.poll()
+
+    assert task.id == f"{DAY}/0001-20261220-1200-{slug}.md"
+    assert "Agent/Inbox/init.md" in caplog.text
+
+
+def test_empty_claude_slug_falls_back(
+    vault: Path, namer: FakeNamer, store: MarkdownTaskStore
+) -> None:
+    namer.slug = "!!!"
+    put(vault, "Agent/Inbox/a.md", "# Backup photos\n")
+
+    [task] = store.poll()
+
+    assert task.id == f"{DAY}/0001-20261220-1200-backup-photos.md"
+
+
+def test_namer_only_asked_for_notes_being_picked_up(vault: Path, namer: FakeNamer) -> None:
+    vault.mkdir()
+    put(vault, "Agent/Inbox/blank.md", "\n")
+    put(vault, "Agent/Inbox/broken.md", "---\nstatus: [\n---\n")
+    put(vault, "Agent/Inbox/planned.md", note_text("planned"))
+    put(vault, "Agent/Inbox/waiting.md", "later\n")
+    put(vault, "Agent/Inbox/go.md", "now\n")
+    store = MarkdownTaskStore(
+        vault,
+        clock=lambda: NOW,
+        is_committed=lambda rel: rel != "Agent/Inbox/waiting.md",
+        namer=namer,
+    )
+
+    store.poll()
+
+    assert namer.calls == [("go", "now")]
+
+
+def test_pickup_log_names_both_paths(
+    vault: Path, store: MarkdownTaskStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    put(vault, "Agent/Inbox/x.md", note_text("new"))
+
+    with caplog.at_level(logging.INFO, logger="claudechestra.vault.store"):
+        store.poll()
+
+    assert f"picked up Agent/Inbox/x.md as {DAY}/0001-20261205-2110-slug.md" in caplog.text
+
+
+# --- day folders: listing, ids, archive ---------------------------------------------------
+
+
+def test_poll_lists_day_folders_and_legacy_notes(vault: Path, store: MarkdownTaskStore) -> None:
+    put(vault, "Agent/Tasks/2026-12-20/0002-20261220-1200-b.md", note_text("approved"))
+    put(vault, "Agent/Tasks/2026-12-19/0001-20261219-1200-a.md", note_text("new"))
+    put(vault, "Agent/Tasks/legacy.md", note_text("new"))
+    put(vault, "Agent/Tasks/misc/x.md", note_text("new"))
+    put(vault, "Agent/Tasks/2026-12-20/sub/y.md", note_text("new"))
+
+    assert [t.id for t in store.poll()] == [
+        "Agent/Tasks/legacy.md",
+        "Agent/Tasks/2026-12-19/0001-20261219-1200-a.md",
+        "Agent/Tasks/2026-12-20/0002-20261220-1200-b.md",
+    ]
+
+
+def test_dated_note_can_be_read_and_updated(vault: Path, store: MarkdownTaskStore) -> None:
+    task_id = "Agent/Tasks/2026-12-20/0001-20261220-1200-a.md"
+    put(vault, task_id, note_text("new"))
+
+    store.update(task_id, status=TaskStatus.PLANNED)
+
+    assert store.get(task_id).status is TaskStatus.PLANNED
+    assert store.touched_paths() == [task_id]
+
+
+def test_symlinked_day_folder_is_refused_and_not_listed(
+    tmp_path: Path, vault: Path, store: MarkdownTaskStore
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    put(elsewhere, "x.md", note_text("new"))
+    (vault / "Agent/Tasks").mkdir(parents=True)
+    (vault / "Agent/Tasks/2026-12-20").symlink_to(elsewhere, target_is_directory=True)
+
+    assert store.poll() == []
+    with pytest.raises(TaskIdError):
+        store.get("Agent/Tasks/2026-12-20/x.md")
+
+
+def test_archive_keeps_day_folder_and_removes_empty_one(
+    vault: Path, store: MarkdownTaskStore
+) -> None:
+    rel = "Agent/Tasks/2026-12-01/0001-20261201-0900-a.md"
+    age(put(vault, rel, note_text("done")), 8)
+
+    assert store.archive() == ["Agent/Archive/2026-12-01/0001-20261201-0900-a.md"]
+    assert not (vault / "Agent/Tasks/2026-12-01").exists()
+    assert (vault / "Agent/Tasks").is_dir()
+
+
+def test_archive_keeps_day_folder_with_other_notes(vault: Path, store: MarkdownTaskStore) -> None:
+    age(put(vault, "Agent/Tasks/2026-12-01/0001-a.md", note_text("done")), 8)
+    put(vault, "Agent/Tasks/2026-12-01/0002-b.md", note_text("planned"))
+
+    store.archive()
+
+    assert (vault / "Agent/Tasks/2026-12-01/0002-b.md").exists()
