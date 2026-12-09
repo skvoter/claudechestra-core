@@ -79,8 +79,10 @@ Code, all in `daemon.py::install_stop_handlers`. The signature and return type s
 ```python
 signals: queue.SimpleQueue[signal.Signals | None] = queue.SimpleQueue()
 
+
 def handler(signum: int, frame: FrameType | None) -> None:
     signals.put(signal.Signals(signum))  # nothing else: see the docstring
+
 
 def watch() -> None:
     received = signals.get()
@@ -88,9 +90,11 @@ def watch() -> None:
         log.info("received %s, stopping after the current cycle", received.name)
         stop.set()
 
+
 watcher = threading.Thread(target=watch, name="claudechestra-stop", daemon=True)
 watcher.start()
 old = {s: signal.signal(s, handler) for s in (signal.SIGTERM, signal.SIGINT)}
+
 
 def restore() -> None:
     for s, previous in old.items():

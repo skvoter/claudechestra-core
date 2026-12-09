@@ -11,6 +11,7 @@ left ``running`` by a crash is failed by the orchestrator on the first cycle.
 
 import logging
 import os
+import queue
 import shutil
 import signal
 import sys
@@ -301,16 +302,33 @@ def configure_logging(
 
 
 def install_stop_handlers(stop: threading.Event) -> Callable[[], None]:
-    """SIGTERM and SIGINT set ``stop``; returns a function that restores the old handlers."""
+    """SIGTERM and SIGINT set ``stop``; returns a function that restores the old handlers.
+
+    The signal handler only queues the signal (``SimpleQueue.put`` is reentrant). Python runs it
+    on the main thread between any two bytecodes, so the main thread may be inside a log call
+    (logging again there re-enters the file handler) or holding ``stop``'s non-reentrant lock
+    inside ``Event.wait`` (``stop.set()`` there would hang). A watcher thread logs the first
+    signal, then sets ``stop``; later signals are ignored.
+    """
+    signals: queue.SimpleQueue[signal.Signals | None] = queue.SimpleQueue()
 
     def handler(signum: int, frame: FrameType | None) -> None:
-        log.info("received %s, stopping after the current cycle", signal.Signals(signum).name)
-        stop.set()
+        signals.put(signal.Signals(signum))
 
+    def watch() -> None:
+        received = signals.get()
+        if received is not None:
+            log.info("received %s, stopping after the current cycle", received.name)
+            stop.set()
+
+    watcher = threading.Thread(target=watch, name="claudechestra-stop", daemon=True)
+    watcher.start()
     old = {s: signal.signal(s, handler) for s in (signal.SIGTERM, signal.SIGINT)}
 
     def restore() -> None:
         for s, previous in old.items():
             signal.signal(s, previous)
+        signals.put(None)
+        watcher.join()
 
     return restore

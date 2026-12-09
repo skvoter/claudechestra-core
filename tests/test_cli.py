@@ -171,7 +171,9 @@ def test_run_loops_until_sigterm_then_exits_zero(tmp_path: Path, vaults: Vaults)
         timer.cancel()
 
     assert result.exit_code == 0, result.output
-    assert "daemon stopped" in deps.resolved_log_file().read_text()
+    log_text = deps.resolved_log_file().read_text()
+    assert log_text.count("received SIGTERM") == 1
+    assert log_text.index("received SIGTERM") < log_text.index("daemon stopped")
     assert signal.getsignal(signal.SIGTERM) == before
 
 
