@@ -172,3 +172,19 @@ def test_identity_preview_and_schema(env: Env) -> None:
     assert skill.preview(inputs, env.out).outputs == ["KB/notes/list.md"]
     assert "kb_read" in schema["properties"]["path"]["description"]
     assert "exactly once" in str(schema)
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [("---\ntags: [a]\n" + TEXT, "no closing"), ("---\n- a list\n---\n" + TEXT, "not a mapping")],
+)
+def test_unreadable_frontmatter_fails_tag_edit(env: Env, text: str, why: str) -> None:
+    env.kb.write(PATH, text)
+    with pytest.raises(ValueError, match=why):
+        edit(env, {"op": "remove_tags", "tags": ["a"]})
+    assert env.kb.read(PATH) == text
+
+
+def test_owner_tags_that_are_not_valid_are_kept(env: Env) -> None:
+    env.kb.write(PATH, "---\ntags: ['2026', a]\n---\n" + TEXT)
+    assert frontmatter(edit(env, {"op": "remove_tags", "tags": ["a"]})) == {"tags": ["2026"]}
