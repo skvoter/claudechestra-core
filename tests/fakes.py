@@ -23,6 +23,7 @@ from claudechestra.models import (
     Task,
     TaskStatus,
 )
+from claudechestra.modules.install import CommandOutput
 from claudechestra.modules.loader import LoadReport, ModuleReport
 from claudechestra.modules.registry import SkillRegistry
 from claudechestra.vault.kb import KBPathError
@@ -518,3 +519,15 @@ class FakeKnowledgeReader:
             for p in sorted(self.notes)
             if scope is None or p.startswith(f"{scope}/")
         ]
+
+
+class FakeCommandRunner:
+    """`CommandRunner` that records each argv and answers from a script, in order."""
+
+    def __init__(self, *outputs: CommandOutput) -> None:
+        self.calls: list[list[str]] = []
+        self._outputs = list(outputs)
+
+    def run(self, argv: Sequence[str]) -> CommandOutput:
+        self.calls.append(list(argv))
+        return self._outputs.pop(0)
