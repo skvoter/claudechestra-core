@@ -68,16 +68,22 @@ class TaskStore(Protocol):
         ...
 
 
-class KnowledgeBase(Protocol):
-    """Searches, reads and writes knowledge-base notes."""
+class KnowledgeReader(Protocol):
+    """Searches and reads knowledge-base notes; no writes (the planner's view of the KB)."""
 
-    def search(self, query: str, scope: str | None = None) -> list[NoteRef]:
-        """Find notes matching a query, optionally within a scope folder."""
+    def search(
+        self, query: str, scope: str | None = None, tags: Sequence[str] = ()
+    ) -> list[NoteRef]:
+        """Find notes matching a query and having all ``tags``, optionally within a folder."""
         ...
 
     def read(self, path: str) -> str:
         """Return a note's text."""
         ...
+
+
+class KnowledgeBase(KnowledgeReader, Protocol):
+    """Searches, reads and writes knowledge-base notes."""
 
     def write(self, path: str, text: str) -> None:
         """Write a note."""

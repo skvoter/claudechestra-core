@@ -109,7 +109,9 @@ class UnusedCommands:
 
 
 class EmptyKnowledgeBase:
-    def search(self, query: str, scope: str | None = None) -> list[NoteRef]:
+    def search(
+        self, query: str, scope: str | None = None, tags: Sequence[str] = ()
+    ) -> list[NoteRef]:
         return []
 
     def read(self, path: str) -> str:

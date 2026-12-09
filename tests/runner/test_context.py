@@ -80,3 +80,9 @@ def test_step_context_exposes_only_the_skill_api(tmp_path: Path, kb: MarkdownKno
     assert ctx.log is log
     assert ctx.commands is commands
     assert {f for f in vars(ctx)} == {"settings", "files", "kb", "log", "commands"}
+
+
+def test_scoped_kb_search_passes_tags(kb: MarkdownKnowledgeBase, tmp_path: Path) -> None:
+    (tmp_path / "vault" / "KB" / "other" / "tagged.md").write_text("# T\n\n#mix gain\n")
+    scoped = ScopedKnowledgeBase(kb, "fake")
+    assert [n.path for n in scoped.search("gain", tags=["mix"])] == ["other/tagged.md"]
