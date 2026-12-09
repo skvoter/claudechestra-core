@@ -1,6 +1,7 @@
 """ClaudePlanner against recorded Messages API responses; no network."""
 
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -15,10 +16,11 @@ from claudechestra.models import EventKind, Task, TaskStatus
 from claudechestra.orchestrator import Orchestrator
 from claudechestra.plan_render import render_plan
 from claudechestra.planner import ClaudePlanner, PlanningError, make_claude_planner
-from claudechestra.planner.claude import AnthropicMessages
+from claudechestra.planner.claude import LOOKUP_GRACE, MAX_KB_CALLS, AnthropicMessages
 from claudechestra.secrets import ANTHROPIC_API_KEY
 from tests.fake_module.skills import Echo
 from tests.fakes import (
+    FakeKnowledgeReader,
     FakeMessagesClient,
     FakeNotifier,
     FakeRunner,
@@ -365,3 +367,155 @@ def test_orchestrator_plans_a_new_task_with_the_claude_planner() -> None:
     assert planned.run_id == RUN_ID
     assert "audio-tools.wipe_dir" in store.text("Agent/Tasks/hello.md")
     assert EventKind.TASK_PLANNED in notifier.kinds()
+
+
+# --- read-only KB lookups while planning ---------------------------------------------------------
+
+KB_NOTES = {"notes/shopping.md": "# Shopping\n\n#shopping\n- milk\n"}
+
+
+def kb_planner(client: FakeMessagesClient, reader: FakeKnowledgeReader) -> ClaudePlanner:
+    return ClaudePlanner(client, MODEL, OUTPUT_ROOT, kb=reader)
+
+
+def tool_results(request: dict[str, Any]) -> list[dict[str, Any]]:
+    content: list[dict[str, Any]] = request["messages"][-1]["content"]
+    return content
+
+
+def test_kb_tools_offered_only_with_a_reader() -> None:
+    plain = FakeMessagesClient(recording("two_steps"))
+    planner(plain).plan(task(), SKILLS, RUN_ID)
+    with_kb = FakeMessagesClient(recording("two_steps"))
+    kb_planner(with_kb, FakeKnowledgeReader()).plan(task(), SKILLS, RUN_ID)
+
+    assert "kb_search" not in [t["name"] for t in plain.requests[0]["tools"]]
+    assert [t["name"] for t in with_kb.requests[0]["tools"]] == [
+        "audio-tools__wipe_dir",
+        "fake__echo",
+        "kb_read",
+        "kb_search",
+    ]
+    assert "kb_search" in with_kb.requests[0]["system"]
+    assert "kb_search" not in plain.requests[0]["system"]
+
+
+def test_lookups_are_answered_then_the_plan_is_read() -> None:
+    reader = FakeKnowledgeReader(KB_NOTES)
+    client = FakeMessagesClient(
+        message(text("Looking."), tool_use("kb_search", {"tags": ["shopping"]}, 1)),
+        message(tool_use("kb_read", {"path": "notes/shopping.md"}, 2)),
+        message(text("Echo the list."), tool_use("fake__echo", {"text": "milk"}, 3)),
+    )
+
+    plan = kb_planner(client, reader).plan(task(), SKILLS, RUN_ID)
+
+    assert [s.skill for s in plan.steps] == ["fake.echo"]
+    assert plan.summary == "Echo the list."
+    assert len(client.requests) == 3
+    first, second = tool_results(client.requests[1]), tool_results(client.requests[2])
+    assert first[0]["type"] == "tool_result"
+    assert first[0]["tool_use_id"] == "toolu_1"
+    assert json.loads(first[0]["content"])[0]["path"] == "notes/shopping.md"
+    assert second[0]["content"] == KB_NOTES["notes/shopping.md"]
+    assert not second[0]["is_error"]
+    # The assistant turn is sent back as it came, before the results.
+    assistant = client.requests[2]["messages"][-2]
+    assert assistant["role"] == "assistant"
+    assert [b["type"] for b in assistant["content"]] == ["tool_use"]
+    assert len(client.requests[2]["messages"]) == 5
+    assert reader.calls == [("search", ("", None, ("shopping",))), ("read", "notes/shopping.md")]
+
+
+def test_earlier_requests_are_not_changed_by_later_turns() -> None:
+    client = FakeMessagesClient(
+        message(tool_use("kb_search", {"query": "milk"}, 1)),
+        message(text("Done."), tool_use("fake__echo", {"text": "milk"}, 2)),
+    )
+
+    kb_planner(client, FakeKnowledgeReader(KB_NOTES)).plan(task(), SKILLS, RUN_ID)
+
+    assert len(client.requests[0]["messages"]) == 1
+
+
+def test_lookup_error_goes_back_and_planning_continues() -> None:
+    client = FakeMessagesClient(
+        message(tool_use("kb_read", {"path": "notes/missing.md"}, 1)),
+        message(text("No such note."), stop_reason="end_turn"),
+    )
+
+    plan = kb_planner(client, FakeKnowledgeReader()).plan(task(), SKILLS, RUN_ID)
+
+    assert plan.steps == []
+    [result] = tool_results(client.requests[1])
+    assert result["is_error"] is True
+    assert "not found" in result["content"]
+
+
+def test_lookups_mixed_into_the_answer_are_dropped() -> None:
+    reader = FakeKnowledgeReader(KB_NOTES)
+    client = FakeMessagesClient(
+        message(
+            text("Echo."),
+            tool_use("kb_read", {"path": "notes/shopping.md"}, 1),
+            tool_use("fake__echo", {"text": "hi"}, 2),
+        )
+    )
+
+    plan = kb_planner(client, reader).plan(task(), SKILLS, RUN_ID)
+
+    assert [s.skill for s in plan.steps] == ["fake.echo"]
+    assert len(client.requests) == 1
+    assert reader.calls == []
+
+
+def test_lookups_past_the_cap_get_an_error_result() -> None:
+    reader = FakeKnowledgeReader(KB_NOTES)
+    many = [tool_use("kb_search", {"query": f"q{n}"}, n) for n in range(MAX_KB_CALLS + 1)]
+    client = FakeMessagesClient(
+        message(*many),
+        message(text("Done."), tool_use("fake__echo", {"text": "x"}, 99)),
+    )
+
+    plan = kb_planner(client, reader).plan(task(), SKILLS, RUN_ID)
+
+    assert len(plan.steps) == 1
+    results = tool_results(client.requests[1])
+    assert len(results) == MAX_KB_CALLS + 1
+    assert [r["is_error"] for r in results] == [False] * MAX_KB_CALLS + [True]
+    assert "lookup limit reached" in results[-1]["content"]
+    assert len(reader.calls) == MAX_KB_CALLS
+
+
+def test_endless_lookups_make_an_invalid_attempt_then_raise() -> None:
+    lookup = message(tool_use("kb_search", {"query": "milk"}, 1))
+    per_attempt = MAX_KB_CALLS + LOOKUP_GRACE + 1
+    client = FakeMessagesClient(*[lookup] * (2 * per_attempt))
+
+    with pytest.raises(PlanningError, match="kept looking up notes"):
+        kb_planner(client, FakeKnowledgeReader(KB_NOTES)).plan(task(), SKILLS, RUN_ID)
+    assert len(client.requests) == 2 * per_attempt
+    retry = client.requests[per_attempt]["messages"]
+    assert len(retry) == 1
+    assert "kept looking up notes" in retry[0]["content"]
+
+
+def test_request_log_counts_lookups(caplog: pytest.LogCaptureFixture) -> None:
+    client = FakeMessagesClient(
+        message(tool_use("kb_search", {"query": "milk"}, 1)),
+        message(text("Done."), tool_use("fake__echo", {"text": "milk"}, 2)),
+    )
+
+    with caplog.at_level(logging.INFO, logger="claudechestra.planner.claude"):
+        kb_planner(client, FakeKnowledgeReader(KB_NOTES)).plan(task(), SKILLS, RUN_ID)
+
+    lines = [r.getMessage() for r in caplog.records if "planner request" in r.getMessage()]
+    assert ["kb_calls=0" in lines[0], "kb_calls=1" in lines[1]] == [True, True]
+
+
+def test_make_claude_planner_passes_the_reader() -> None:
+    reader = FakeKnowledgeReader()
+    secrets = FakeSecretStore({ANTHROPIC_API_KEY: DUMMY_KEY})
+
+    assert make_claude_planner(secrets, MODEL, OUTPUT_ROOT, kb=reader).kb is reader
+    assert make_claude_planner(secrets, MODEL, OUTPUT_ROOT).kb is None

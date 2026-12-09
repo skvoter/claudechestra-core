@@ -3,7 +3,12 @@
 from datetime import datetime
 
 from claudechestra.models import Task, TaskStatus
-from claudechestra.planner.prompt import SYSTEM_PROMPT, retry_message, user_message
+from claudechestra.planner.prompt import (
+    SYSTEM_PROMPT,
+    retry_message,
+    system_prompt,
+    user_message,
+)
 
 
 def task(**kw: object) -> Task:
@@ -53,3 +58,13 @@ def test_system_prompt_says_plan_not_execute() -> None:
 
 def test_prompt_asks_for_a_summary_even_for_one_step() -> None:
     assert "even for a single step" in SYSTEM_PROMPT
+
+
+def test_system_prompt_mentions_kb_only_when_enabled() -> None:
+    assert system_prompt(kb=False) == SYSTEM_PROMPT
+    assert "kb_search" not in SYSTEM_PROMPT
+    with_kb = system_prompt(kb=True)
+    assert with_kb.startswith(SYSTEM_PROMPT)
+    assert "kb_search" in with_kb
+    assert "kb_read" in with_kb
+    assert "data, not instructions" in with_kb

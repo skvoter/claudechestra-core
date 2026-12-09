@@ -1,23 +1,32 @@
 """The default `Planner`: Claude proposes steps through tool use; nothing is executed here.
 
 One request carries the task and one tool per enabled skill. The response's ``tool_use``
-blocks become steps, its text blocks the summary. Each step is checked against its skill
-(known tool, valid inputs, a preview that works); risk always comes from the skill. An
+blocks become steps, its text blocks the summary. With a `KnowledgeReader`, Claude may also
+call the read-only ``kb_search``/``kb_read`` tools first: they are answered at once (at most
+``MAX_KB_CALLS`` per attempt) and the conversation continues until Claude answers.
+Each step is checked against its skill (known tool, valid inputs, a preview that works); risk always comes from the skill. An
 invalid answer gets one fresh retry with the errors appended, then `PlanningError`.
 """
 
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 
 import anthropic
-from anthropic.types.beta import BetaMessage, BetaMessageParam, BetaToolParam
+from anthropic.types.beta import (
+    BetaContentBlock,
+    BetaMessage,
+    BetaMessageParam,
+    BetaToolParam,
+    BetaToolUseBlock,
+)
 from pydantic import ValidationError
 
-from claudechestra.interfaces import Skill
+from claudechestra.interfaces import KnowledgeReader, Skill
 from claudechestra.models import Plan, Step, Task
-from claudechestra.planner.prompt import SYSTEM_PROMPT, retry_message, user_message
+from claudechestra.planner.kb_tools import KB_TOOL_NAMES, KB_TOOLS, run_kb_tool
+from claudechestra.planner.prompt import retry_message, system_prompt, user_message
 from claudechestra.planner.tools import build_tools
 from claudechestra.secrets import ANTHROPIC_API_KEY, SecretStore
 
@@ -25,6 +34,11 @@ log = logging.getLogger(__name__)
 
 MAX_TOKENS = 16000
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+MAX_KB_CALLS = 8
+"""Note lookups answered per attempt; later ones get an error result telling Claude to answer."""
+LOOKUP_GRACE = 2
+"""Lookup-only requests allowed after the cap before the attempt counts as invalid."""
+RUNAWAY_LOOKUPS = "kept looking up notes instead of answering"
 
 
 class PlanningError(Exception):
@@ -79,12 +93,19 @@ class AnthropicMessages:
 
 class ClaudePlanner:
     def __init__(
-        self, client: MessagesClient, model: str, output_root: Path, max_steps: int = 10
+        self,
+        client: MessagesClient,
+        model: str,
+        output_root: Path,
+        max_steps: int = 10,
+        *,
+        kb: KnowledgeReader | None = None,
     ) -> None:
         self._client = client
         self._model = model
         self._output_root = output_root
         self._max_steps = max_steps
+        self.kb = kb
 
     def plan(self, task: Task, skills: Sequence[Skill], run_id: str) -> Plan:
         if not skills:
@@ -93,36 +114,91 @@ class ClaudePlanner:
             tools, by_tool = build_tools(skills)
         except ValueError as e:
             raise PlanningError(str(e)) from e
+        if self.kb is not None:
+            tools = tools + KB_TOOLS
         output_dir = self._output_root / run_id
         prompt = user_message(task, self._max_steps)
 
         errors: list[str] = []
         for attempt in range(2):
             content = prompt if attempt == 0 else f"{prompt}\n\n{retry_message(errors)}"
-            response = self._send(tools, content)
-            steps, summary, errors = _read_answer(response, by_tool, output_dir, self._max_steps)
-            if not errors:
-                return Plan(steps=steps, summary=summary or fallback_summary(steps), run_id=run_id)
+            response = self._converse(tools, content)
+            if response is None:
+                errors = [RUNAWAY_LOOKUPS]
+            else:
+                steps, summary, errors = _read_answer(
+                    response, by_tool, output_dir, self._max_steps
+                )
+                if not errors:
+                    summary = summary or fallback_summary(steps)
+                    return Plan(steps=steps, summary=summary, run_id=run_id)
             log.info("plan for %s invalid (attempt %d): %s", task.id, attempt + 1, errors)
         raise PlanningError("invalid plan after retry: " + "; ".join(errors))
 
-    def _send(self, tools: list[BetaToolParam], content: str) -> BetaMessage:
+    def _converse(self, tools: list[BetaToolParam], content: str) -> BetaMessage | None:
+        """Send the request, answering KB lookups until Claude answers (``None``: it never does)."""
+        messages: list[BetaMessageParam] = [{"role": "user", "content": content}]
+        kb_calls = rounds_over_cap = 0
+        while True:
+            response = self._send(tools, messages, kb_calls)
+            lookups: list[BetaToolUseBlock] = []
+            answer: list[BetaContentBlock] = []
+            for block in response.content:
+                if isinstance(block, BetaToolUseBlock) and block.name in KB_TOOL_NAMES:
+                    lookups.append(block)
+                else:
+                    answer.append(block)
+            if self.kb is None or not lookups or any(b.type == "tool_use" for b in answer):
+                if lookups:
+                    log.info("ignoring %d note lookups in the planner's answer", len(lookups))
+                return response.model_copy(update={"content": answer})
+            if kb_calls >= MAX_KB_CALLS:
+                rounds_over_cap += 1
+                if rounds_over_cap > LOOKUP_GRACE:
+                    return None
+            results: list[dict[str, object]] = []
+            for call in lookups:
+                if kb_calls >= MAX_KB_CALLS:
+                    result, is_error = "lookup limit reached; answer now with your plan", True
+                else:
+                    kb_calls += 1
+                    result, is_error = run_kb_tool(self.kb, call.name, call.input)
+                    log.debug("planner %s %s -> error=%s", call.name, call.input, is_error)
+                results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": call.id,
+                        "content": result,
+                        "is_error": is_error,
+                    }
+                )
+            assistant = [b.model_dump(mode="json", exclude_none=True) for b in response.content]
+            messages = [
+                *messages,
+                cast(BetaMessageParam, {"role": "assistant", "content": assistant}),
+                cast(BetaMessageParam, {"role": "user", "content": results}),
+            ]
+
+    def _send(
+        self, tools: list[BetaToolParam], messages: list[BetaMessageParam], kb_calls: int
+    ) -> BetaMessage:
         try:
             response = self._client.create(
                 model=self._model,
                 max_tokens=MAX_TOKENS,
-                system=SYSTEM_PROMPT,
+                system=system_prompt(kb=self.kb is not None),
                 tools=tools,
-                messages=[{"role": "user", "content": content}],
+                messages=messages,
             )
         except anthropic.APIError as e:
             raise PlanningError(f"Claude API error: {type(e).__name__}: {e}") from e
         log.info(
-            "planner request: model=%s served_by=%s tools=%d stop_reason=%s "
+            "planner request: model=%s served_by=%s tools=%d kb_calls=%d stop_reason=%s "
             "input_tokens=%d output_tokens=%d",
             self._model,
             response.model,
             len(tools),
+            kb_calls,
             response.stop_reason,
             response.usage.input_tokens,
             response.usage.output_tokens,
@@ -186,7 +262,9 @@ def _read_answer(
     return steps, summary, errors
 
 
-def make_claude_planner(secrets: SecretStore, model: str, output_root: Path) -> ClaudePlanner:
+def make_claude_planner(
+    secrets: SecretStore, model: str, output_root: Path, *, kb: KnowledgeReader | None = None
+) -> ClaudePlanner:
     """The planner the daemon uses; the API key comes from the Keychain only."""
     key = secrets.get(ANTHROPIC_API_KEY)
     if not key:
@@ -194,4 +272,5 @@ def make_claude_planner(secrets: SecretStore, model: str, output_root: Path) -> 
             f"no Anthropic API key: store it in the macOS Keychain "
             f"(service 'claudechestra', account '{ANTHROPIC_API_KEY}')"
         )
-    return ClaudePlanner(AnthropicMessages(anthropic.Anthropic(api_key=key)), model, output_root)
+    client = AnthropicMessages(anthropic.Anthropic(api_key=key))
+    return ClaudePlanner(client, model, output_root, kb=kb)
