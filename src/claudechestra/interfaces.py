@@ -81,6 +81,10 @@ class KnowledgeReader(Protocol):
         """Return a note's text."""
         ...
 
+    def list_notes(self, scope: str | None = None) -> list[NoteRef]:
+        """Every note under ``scope`` (all of ``KB/`` when ``None``), sorted by path, no cap."""
+        ...
+
 
 class KnowledgeBase(KnowledgeReader, Protocol):
     """Searches, reads and writes knowledge-base notes."""

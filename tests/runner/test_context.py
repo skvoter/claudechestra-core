@@ -86,3 +86,9 @@ def test_scoped_kb_search_passes_tags(kb: MarkdownKnowledgeBase, tmp_path: Path)
     (tmp_path / "vault" / "KB" / "other" / "tagged.md").write_text("# T\n\n#mix gain\n")
     scoped = ScopedKnowledgeBase(kb, "fake")
     assert [n.path for n in scoped.search("gain", tags=["mix"])] == ["other/tagged.md"]
+
+
+def test_scoped_kb_lists_all_of_kb(kb: MarkdownKnowledgeBase) -> None:
+    scoped: KnowledgeBase = ScopedKnowledgeBase(kb, "fake")
+    assert [n.path for n in scoped.list_notes()] == ["other/mixing.md"]
+    assert [n.path for n in scoped.list_notes("other")] == ["other/mixing.md"]

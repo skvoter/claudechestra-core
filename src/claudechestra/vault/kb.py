@@ -7,7 +7,7 @@ the caller can commit them.
 
 import os
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path, PurePosixPath
 
 from claudechestra.models import NoteRef
@@ -40,11 +40,40 @@ class MarkdownKnowledgeBase:
         wanted = normalize_tags(tags)
         if not terms and not wanted:
             return []
+        hits: list[tuple[int, str, str, tuple[str, ...]]] = []
+        for rel, text in self._notes(scope):
+            title = _title(text, PurePosixPath(rel).stem)
+            rank = _rank(terms, title, text)
+            if rank is None:
+                continue
+            have = note_tags(text)
+            if all(any(tag_matches(w, h) for h in have) for w in wanted):
+                hits.append((rank, rel, title, have))
+        hits.sort()
+        return [
+            NoteRef(path=p, title=t, tags=tags_) for _, p, t, tags_ in hits[: self._max_results]
+        ]
+
+    def list_notes(self, scope: str | None = None) -> list[NoteRef]:
+        """Every note under ``scope`` (all of ``KB/`` when ``None``), sorted by path, no cap."""
+        return sorted(
+            (
+                NoteRef(path=rel, title=_title(text, PurePosixPath(rel).stem), tags=note_tags(text))
+                for rel, text in self._notes(scope)
+            ),
+            key=lambda ref: ref.path,
+        )
+
+    def _notes(self, scope: str | None) -> Iterator[tuple[str, str]]:
+        """``(KB-relative path, text)`` of each visible ``.md`` note inside ``KB/`` under ``scope``.
+
+        Hidden files and folders, other files and links leading outside ``KB/`` are skipped;
+        a missing ``scope`` folder yields nothing, one outside ``KB/`` raises ``KBPathError``.
+        """
         root = self._root.resolve()
         start = root if scope is None else self._resolve(scope, allow_root=True)
         if not start.is_dir():
-            return []
-        hits: list[tuple[int, str, str, tuple[str, ...]]] = []
+            return
         for dirpath, dirnames, filenames in os.walk(start):
             dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
             for name in filenames:
@@ -54,18 +83,7 @@ class MarkdownKnowledgeBase:
                 if note is None or not note.is_file():
                     continue
                 text = note.read_text(encoding="utf-8", errors="replace")
-                title = _title(text, Path(name).stem)
-                rank = _rank(terms, title, text)
-                if rank is None:
-                    continue
-                have = note_tags(text)
-                if all(any(tag_matches(w, h) for h in have) for w in wanted):
-                    rel = (Path(dirpath) / name).relative_to(root).as_posix()
-                    hits.append((rank, rel, title, have))
-        hits.sort()
-        return [
-            NoteRef(path=p, title=t, tags=tags_) for _, p, t, tags_ in hits[: self._max_results]
-        ]
+                yield (Path(dirpath) / name).relative_to(root).as_posix(), text
 
     def read(self, path: str) -> str:
         """Return the text of the note at ``path`` (relative to ``KB/``)."""
