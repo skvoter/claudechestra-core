@@ -65,7 +65,7 @@ def test_bad_sources(tmp_path: Path, spec: str, why: str) -> None:
 
 def test_path_without_pyproject_is_refused(tmp_path: Path) -> None:
     (tmp_path / "plain").mkdir()
-    with pytest.raises(ValueError, match="no pyproject.toml"):
+    with pytest.raises(ValueError, match=r"no pyproject\.toml"):
         parse_source("path:plain", tmp_path)
 
 
@@ -97,7 +97,8 @@ def test_subprocess_runner_returns_exit_code_and_output_tail() -> None:
         [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"]
     )
     assert ok.exit_code == 0
-    assert "out" in ok.output and "err" in ok.output
+    assert "out" in ok.output
+    assert "err" in ok.output
     failed = runner.run(
         [sys.executable, "-c", "print('\\n'.join(map(str, range(80)))); raise SystemExit(3)"]
     )

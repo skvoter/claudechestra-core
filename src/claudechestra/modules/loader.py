@@ -49,7 +49,7 @@ class ModuleReport:
     settings: BaseModel | None = None
     """Validated settings; ``None`` when ``invalid``."""
     package: str | None = None
-    """The module's package (``ModuleRef.package``, holds ``kb_seed/``); ``None`` when ``invalid``."""
+    """The module's package (``ModuleRef.package``, holds ``kb_seed/``); ``None`` if invalid."""
 
 
 @dataclass(frozen=True)
