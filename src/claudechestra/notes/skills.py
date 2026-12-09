@@ -9,13 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from claudechestra.interfaces import SkillContext
 from claudechestra.models import Risk, SkillResult, StepPreview
+from claudechestra.tags import normalize_tags
 
 FOLDER = "notes"
 FORBIDDEN = re.compile(r'[/\\:*?"<>|#^\[\]\x00-\x08\x0b-\x1f\x7f]')
 """Removed from titles: path and Obsidian link characters, and control characters
 other than tab, newline and carriage return, which collapse to spaces instead."""
-TAG = re.compile(r"[a-z0-9_\-]+(/[a-z0-9_\-]+)*")
-"""A normalized Obsidian tag: lowercase letters, digits, ``_`` and ``-``, with ``/`` nesting."""
 MAX_TAGS = 10
 
 
@@ -60,15 +59,7 @@ class WriteNoteInputs(BaseModel):
     @field_validator("tags")
     @classmethod
     def _normalize_tags(cls, tags: list[str]) -> list[str]:
-        normalized: list[str] = []
-        for raw in tags:
-            tag = "-".join(raw.strip().lstrip("#").split()).lower()
-            if not tag or tag in normalized:
-                continue
-            if not TAG.fullmatch(tag) or tag.isdigit():
-                raise ValueError(f"invalid tag {tag!r}: use letters, digits, _ - and / nesting")
-            normalized.append(tag)
-        return normalized
+        return normalize_tags(tags)
 
 
 def render_frontmatter(tags: list[str]) -> str:
