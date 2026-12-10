@@ -20,6 +20,7 @@ from claudechestra.poller import (
     CycleReport,
     Poller,
     RecordedPaths,
+    Seeder,
     TaskHandler,
     TouchedPaths,
 )
@@ -133,6 +134,7 @@ def make_world(
     tmp_path: Path,
     extra_agent: TouchedPaths | None = None,
     sync: VaultSync | None = None,
+    seeder: Seeder | None = None,
 ) -> World:
     sync = sync or VaultSync(vaults.mac)
     store = MarkdownTaskStore(vaults.mac, now, is_committed=sync.is_committed, namer=FakeNamer())
@@ -166,6 +168,7 @@ def make_world(
         vault=vaults.mac,
         clock=now,
         timer=Ticker(),
+        seeder=seeder,
     )
     return World(
         vaults=vaults,
@@ -686,3 +689,80 @@ def test_touched_but_unchanged_paths_log_nothing_to_commit(
 
     assert messages(caplog, logging.DEBUG) == ["nothing to commit"]
     assert messages(caplog, logging.INFO) == []
+
+
+# --- seeding starter notes ------------------------------------------------------------------
+
+
+class FakeSeeder:
+    """`Seeder` writing one KB note through the world's KB writes, like `KbSeeder`."""
+
+    def __init__(self, vault: Path, kb_writes: RecordedPaths) -> None:
+        self.vault = vault
+        self.kb_writes = kb_writes
+        self.calls = 0
+
+    def seed(self) -> list[str]:
+        self.calls += 1
+        write(self.vault, "KB/seed/Targets.md", "# Targets\n")
+        self.kb_writes.add("KB/seed/Targets.md")
+        return ["seeded KB/seed/ (1 note)"]
+
+
+def seeded_world(vaults: Vaults, tmp_path: Path) -> tuple[World, FakeSeeder]:
+    kb_writes = RecordedPaths()
+    seeder = FakeSeeder(vaults.mac, kb_writes)
+    w = make_world(vaults, tmp_path, seeder=seeder)
+    seeder.kb_writes = w.kb_writes
+    return w, seeder
+
+
+def test_seeds_once_after_the_first_good_pull_and_commits_first(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    w, seeder = seeded_world(vaults, tmp_path)
+    phone_push(w, "Agent/Inbox/x.md", NOTE)
+
+    report = w.cycle()
+
+    assert seeder.calls == 1
+    assert report.committed
+    subject = git(w.mac, "log", "-1", "--format=%s").strip()
+    assert subject.startswith("agent: seeded KB/seed/ (1 note); planned ")
+    git(w.phone, "pull", "-q", "--rebase")
+    assert (w.phone / "KB/seed/Targets.md").read_text() == "# Targets\n"
+
+    w.cycle()
+    assert seeder.calls == 1
+
+
+def test_no_seeding_while_paused_or_after_a_failed_pull(vaults: Vaults, tmp_path: Path) -> None:
+    w, seeder = seeded_world(vaults, tmp_path)
+    phone_push(w, STOP_FILE, "stop\n")
+    assert w.cycle().paused
+    assert seeder.calls == 0
+
+    phone_delete(w, STOP_FILE)
+    url = git(w.mac, "remote", "get-url", "origin").strip()
+    git(w.mac, "remote", "set-url", "origin", str(w.vaults.remote.parent / "missing.git"))
+    assert not w.cycle().pull.ok
+    assert seeder.calls == 0
+
+    git(w.mac, "remote", "set-url", "origin", url)
+    w.cycle()
+    assert seeder.calls == 1
+
+
+class RaisingSeeder:
+    def seed(self) -> list[str]:
+        raise RuntimeError("boom")
+
+
+def test_a_failing_seeder_never_stops_the_cycle(
+    vaults: Vaults, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    w = make_world(vaults, tmp_path, seeder=RaisingSeeder())
+    phone_push(w, "Agent/Inbox/x.md", NOTE)
+    report = w.cycle()
+    assert report.handled == (picked(),)
+    assert "seeding starter notes failed" in caplog.text

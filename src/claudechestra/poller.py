@@ -60,6 +60,14 @@ class RecordedPaths:
         self._paths.clear()
 
 
+class Seeder(Protocol):
+    """Copies modules' starter notes into the KB once; ``KbSeeder`` implements it."""
+
+    def seed(self) -> list[str]:
+        """Write what is missing; one change line per module, for the commit message."""
+        ...
+
+
 class TaskHandler(Protocol):
     """Takes the next step for one task; ``Orchestrator`` implements it."""
 
@@ -160,8 +168,11 @@ class Poller:
         vault: Path,
         clock: Callable[[], datetime],
         timer: Callable[[], float] = time.monotonic,
+        seeder: Seeder | None = None,
     ) -> None:
         self._sync = sync
+        self._seeder = seeder
+        """Run once, in the first cycle whose pull worked and that is not paused."""
         self._store = store
         self._handler = handler
         self._committer = committer
@@ -191,7 +202,7 @@ class Poller:
 
         handled: list[str] = []
         failed: list[tuple[str, str]] = []
-        changes: list[str] = []
+        changes = self._seed()
         tasks = self._store.poll()
         held = self._store.held
         _log_poll(tasks, held)
@@ -224,6 +235,17 @@ class Poller:
             committed=committed,
             push=self._committer.push(),
         )
+
+    def _seed(self) -> list[str]:
+        """Seed starter notes once, after a good pull, so no new file can block that pull."""
+        seeder, self._seeder = self._seeder, None
+        if seeder is None:
+            return []
+        try:
+            return seeder.seed()
+        except Exception:
+            log.exception("seeding starter notes failed")
+            return []
 
     def _log_pull(self, before: str | None, took: float) -> None:
         """INFO with the changed paths when the pull moved ``HEAD``, else DEBUG; never raises."""

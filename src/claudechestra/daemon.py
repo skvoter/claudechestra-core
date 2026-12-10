@@ -35,6 +35,7 @@ from claudechestra.interfaces import Notifier, Planner, RunContext, RunLog, Task
 from claudechestra.models import STATUS_FILE, Event, EventKind, ModuleStatus
 from claudechestra.modules.loader import LoadReport, Which, discover, load_modules
 from claudechestra.modules.registry import SkillRegistry
+from claudechestra.modules.seed import LEDGER_FILE, KbSeeder, SeedLedger
 from claudechestra.naming import make_claude_namer
 from claudechestra.notify import LogNotifier
 from claudechestra.orchestrator import Orchestrator
@@ -208,8 +209,20 @@ def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
         run_log_factory=_tracking(_recording(partial(MarkdownRunLog, vault), run_logs), status),
         timeout_s=config.run_timeout_s,
     )
+    # Starter notes go through their own KB instance, so they never mix with run writes.
+    seeder = KbSeeder(
+        [m for m in report.modules if m.state == "enabled"],
+        MarkdownKnowledgeBase(vault),
+        SeedLedger(config.state_dir / LEDGER_FILE),
+        notifier,
+        clock,
+    )
     committer = AgentCommitter(
-        sync, agent=[store, run_logs, sync_notes], kb=[runner], notifier=notifier, clock=clock
+        sync,
+        agent=[store, run_logs, sync_notes],
+        kb=[runner, seeder],
+        notifier=notifier,
+        clock=clock,
     )
     orchestrator = Orchestrator(
         store=store,
@@ -231,6 +244,7 @@ def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
         notifier=notifier,
         vault=vault,
         clock=clock,
+        seeder=seeder,
     )
     return Daemon(sync=sync, poller=poller, poll_interval_s=config.poll_interval_s, status=status)
 

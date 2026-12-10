@@ -1,0 +1,11 @@
+[module]
+id = "seed"
+name = "claudechestra-seed"
+version = "0.1.0"
+core = ">=0.1,<0.3"
+description = "Fake module with starter notes, for core tests"
+
+[[skills]]
+name = "noop"
+entry = "tests.seed_module.skills:Noop"
+risk = "read"
