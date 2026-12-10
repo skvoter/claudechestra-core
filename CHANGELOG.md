@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Running in the background
+
+- `claudechestra service install` installs the launchd agent that runs the daemon at login, replacing the manual `sed`/`launchctl` steps. It runs the installing environment's Python with `--config <absolute path>`, refuses when `doctor` fails (`--force` skips that), and `--print` shows the plist without changing anything. Re-running it is safe and never restarts an unchanged agent. `claudechestra service uninstall` removes it.
+- The plist template `deploy/com.claudechestra.core.plist` is gone: the plist is generated in code. An agent installed from the template is replaced by the next `service install`.
+
 ## 0.1.2 — 2026-12-09
 
 Backward-compatible: modules pinned to `>=0.1,<0.2` keep loading. Install from the git tag `v0.1.2`.
