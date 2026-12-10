@@ -7,7 +7,6 @@ plist in a temp folder), never the daemon's ``com.claudechestra.core``.
 import os
 import shutil
 import sys
-import time
 import uuid
 from pathlib import Path
 
@@ -35,15 +34,6 @@ def test_install_and_uninstall_a_throwaway_agent(tmp_path: Path) -> None:
     def loaded() -> bool:
         return runner.run(["launchctl", "print", f"gui/{uid}/{label}"]).exit_code == 0
 
-    def gone(timeout_s: float = 5) -> bool:
-        """launchd can take a moment to drop a job after ``bootout`` returns (seen once)."""
-        deadline = time.monotonic() + timeout_s
-        while loaded():
-            if time.monotonic() > deadline:
-                return False
-            time.sleep(0.1)
-        return True
-
     try:
         first = install_agent(spec, agents, uid, runner)
         assert first.error is None
@@ -60,7 +50,7 @@ def test_install_and_uninstall_a_throwaway_agent(tmp_path: Path) -> None:
 
         removed = uninstall_agent(label, agents, uid, runner)
         assert (removed.action, removed.error) == ("removed", None)
-        assert gone()
+        assert not loaded()
         assert not (agents / f"{label}.plist").exists()
     finally:
         runner.run(["launchctl", "bootout", f"gui/{uid}/{label}"])

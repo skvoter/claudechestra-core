@@ -11,6 +11,8 @@ import pytest
 from claudechestra.process import CommandOutput
 from claudechestra.service import (
     CORE_LABEL,
+    WAIT_POLL_S,
+    WAIT_POLLS,
     AgentSpec,
     InstallOutcome,
     UninstallOutcome,
@@ -154,6 +156,20 @@ def bootstrap(plist: Path) -> list[str]:
     return ["launchctl", "bootstrap", f"gui/{UID}", str(plist)]
 
 
+def no_sleep(seconds: float) -> None:
+    raise AssertionError(f"unexpected wait of {seconds} s")
+
+
+class Sleeps:
+    """A ``sleep`` that records each wait instead of waiting."""
+
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+
+    def __call__(self, seconds: float) -> None:
+        self.waits.append(seconds)
+
+
 class SnapshotRunner:
     """Answers from a script, in order, and records each launchctl subcommand together with
     the plist's bytes at that moment, so a test sees when the file was written."""
@@ -205,12 +221,12 @@ def test_install_identical_not_loaded_bootstraps(tmp_path: Path) -> None:
 def test_install_different_and_loaded_boots_out_writes_then_bootstraps(tmp_path: Path) -> None:
     plist = write_plist(tmp_path, OLD)
     new = plist_bytes(spec(tmp_path))
-    runner = SnapshotRunner(plist, LOADED, OK, OK)
+    runner = SnapshotRunner(plist, LOADED, OK, NOT_LOADED, OK)
 
-    outcome = install_agent(spec(tmp_path), agents(tmp_path), UID, runner)
+    outcome = install_agent(spec(tmp_path), agents(tmp_path), UID, runner, sleep=no_sleep)
 
     assert outcome == InstallOutcome("updated", plist)
-    assert runner.seen == [("print", OLD), ("bootout", OLD), ("bootstrap", new)]
+    assert runner.seen == [("print", OLD), ("bootout", OLD), ("print", OLD), ("bootstrap", new)]
 
 
 def test_install_different_not_loaded_skips_bootout(tmp_path: Path) -> None:
@@ -225,13 +241,13 @@ def test_install_different_not_loaded_skips_bootout(tmp_path: Path) -> None:
 
 
 def test_install_missing_plist_but_loaded_boots_out_first(tmp_path: Path) -> None:
-    runner = SnapshotRunner(plist_of(tmp_path), LOADED, OK, OK)
+    runner = SnapshotRunner(plist_of(tmp_path), LOADED, OK, NOT_LOADED, OK)
 
-    outcome = install_agent(spec(tmp_path), agents(tmp_path), UID, runner)
+    outcome = install_agent(spec(tmp_path), agents(tmp_path), UID, runner, sleep=no_sleep)
 
     assert outcome == InstallOutcome("installed", plist_of(tmp_path))
-    assert [cmd for cmd, _ in runner.seen] == ["print", "bootout", "bootstrap"]
-    assert runner.seen[1][1] is None
+    assert [cmd for cmd, _ in runner.seen] == ["print", "bootout", "print", "bootstrap"]
+    assert runner.seen[2][1] is None
 
 
 def test_install_bootstrap_failure_keeps_plist(tmp_path: Path) -> None:
@@ -257,12 +273,12 @@ def test_install_bootout_failure_writes_nothing(tmp_path: Path) -> None:
 
 def test_uninstall_loaded(tmp_path: Path) -> None:
     plist = write_plist(tmp_path, OLD)
-    runner = FakeCommandRunner(LOADED, OK)
+    runner = FakeCommandRunner(LOADED, OK, NOT_LOADED)
 
-    outcome = uninstall_agent(LABEL, agents(tmp_path), UID, runner)
+    outcome = uninstall_agent(LABEL, agents(tmp_path), UID, runner, sleep=no_sleep)
 
     assert outcome == UninstallOutcome("removed", plist)
-    assert runner.calls == [PRINT, BOOTOUT]
+    assert runner.calls == [PRINT, BOOTOUT, PRINT]
     assert not plist.exists()
 
 
@@ -278,12 +294,12 @@ def test_uninstall_plist_only(tmp_path: Path) -> None:
 
 
 def test_uninstall_loaded_without_plist(tmp_path: Path) -> None:
-    runner = FakeCommandRunner(LOADED, OK)
+    runner = FakeCommandRunner(LOADED, OK, NOT_LOADED)
 
-    outcome = uninstall_agent(LABEL, agents(tmp_path), UID, runner)
+    outcome = uninstall_agent(LABEL, agents(tmp_path), UID, runner, sleep=no_sleep)
 
     assert outcome == UninstallOutcome("removed", plist_of(tmp_path))
-    assert runner.calls == [PRINT, BOOTOUT]
+    assert runner.calls == [PRINT, BOOTOUT, PRINT]
 
 
 def test_uninstall_not_installed(tmp_path: Path) -> None:
@@ -312,8 +328,8 @@ Scenario = Callable[[Path, FakeCommandRunner], object]
     ("outputs", "scenario"),
     [
         ((NOT_LOADED, OK), lambda t, r: install_agent(spec(t), agents(t), UID, r)),
-        ((LOADED, OK, OK), lambda t, r: install_agent(spec(t), agents(t), UID, r)),
-        ((LOADED, OK), lambda t, r: uninstall_agent(LABEL, agents(t), UID, r)),
+        ((LOADED, OK, NOT_LOADED, OK), lambda t, r: install_agent(spec(t), agents(t), UID, r)),
+        ((LOADED, OK, NOT_LOADED), lambda t, r: uninstall_agent(LABEL, agents(t), UID, r)),
     ],
 )
 def test_every_call_is_launchctl_without_a_shell(
@@ -325,3 +341,66 @@ def test_every_call_is_launchctl_without_a_shell(
 
     assert runner.calls
     assert all(isinstance(argv, list) and argv[0] == "launchctl" for argv in runner.calls)
+
+
+# --- waiting for launchd to drop a booted-out agent ---------------------------------------------
+
+STILL_STOPPING = CommandOutput(0, "state = SIGTERMed")
+
+
+def test_update_waits_until_the_old_agent_is_gone(tmp_path: Path) -> None:
+    plist = write_plist(tmp_path, OLD)
+    new = plist_bytes(spec(tmp_path))
+    runner = SnapshotRunner(plist, LOADED, OK, STILL_STOPPING, STILL_STOPPING, NOT_LOADED, OK)
+    sleeps = Sleeps()
+
+    outcome = install_agent(spec(tmp_path), agents(tmp_path), UID, runner, sleep=sleeps)
+
+    assert outcome == InstallOutcome("updated", plist)
+    assert runner.seen == [
+        ("print", OLD),
+        ("bootout", OLD),
+        ("print", OLD),
+        ("print", OLD),
+        ("print", OLD),
+        ("bootstrap", new),
+    ]
+    assert sleeps.waits == [WAIT_POLL_S, WAIT_POLL_S]
+
+
+def test_update_gives_up_if_the_old_agent_never_goes(tmp_path: Path) -> None:
+    plist = write_plist(tmp_path, OLD)
+    runner = FakeCommandRunner(LOADED, OK, *[STILL_STOPPING] * WAIT_POLLS)
+    sleeps = Sleeps()
+
+    outcome = install_agent(spec(tmp_path), agents(tmp_path), UID, runner, sleep=sleeps)
+
+    assert outcome.action == "updated"
+    assert outcome.error == f"launchd is still stopping {LABEL} after 30 s; run the command again"
+    assert plist.read_bytes() == OLD
+    assert runner.calls == [PRINT, BOOTOUT, *[PRINT] * WAIT_POLLS]
+    assert sleeps.waits == [WAIT_POLL_S] * WAIT_POLLS
+
+
+def test_uninstall_waits_until_the_agent_is_gone(tmp_path: Path) -> None:
+    plist = write_plist(tmp_path, OLD)
+    runner = FakeCommandRunner(LOADED, OK, STILL_STOPPING, NOT_LOADED)
+    sleeps = Sleeps()
+
+    outcome = uninstall_agent(LABEL, agents(tmp_path), UID, runner, sleep=sleeps)
+
+    assert outcome == UninstallOutcome("removed", plist)
+    assert runner.calls == [PRINT, BOOTOUT, PRINT, PRINT]
+    assert sleeps.waits == [WAIT_POLL_S]
+    assert not plist.exists()
+
+
+def test_uninstall_gives_up_and_keeps_plist(tmp_path: Path) -> None:
+    plist = write_plist(tmp_path, OLD)
+    runner = FakeCommandRunner(LOADED, OK, *[STILL_STOPPING] * WAIT_POLLS)
+
+    outcome = uninstall_agent(LABEL, agents(tmp_path), UID, runner, sleep=Sleeps())
+
+    assert outcome.error is not None
+    assert "still stopping" in outcome.error
+    assert plist.read_bytes() == OLD

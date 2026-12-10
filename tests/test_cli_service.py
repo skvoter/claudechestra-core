@@ -137,7 +137,7 @@ def test_install_reports_update_and_load(tmp_path: Path, vaults: Vaults) -> None
     plist = plist_path(tmp_path)
     plist.parent.mkdir(parents=True)
     plist.write_bytes(b"<plist>old</plist>")
-    deps = service_deps(tmp_path, vaults, LOADED, OK, OK, NOT_LOADED, OK)
+    deps = service_deps(tmp_path, vaults, LOADED, OK, NOT_LOADED, OK, NOT_LOADED, OK)
 
     updated = runner.invoke(app, ["service", "install"], obj=deps)
     loaded = runner.invoke(app, ["service", "install"], obj=deps)
@@ -180,7 +180,7 @@ def test_uninstall_twice(tmp_path: Path, vaults: Vaults) -> None:
     plist = plist_path(tmp_path)
     plist.parent.mkdir(parents=True)
     plist.write_bytes(b"<plist/>")
-    deps = service_deps(tmp_path, vaults, LOADED, OK, NOT_LOADED)
+    deps = service_deps(tmp_path, vaults, LOADED, OK, NOT_LOADED, NOT_LOADED)
 
     first = runner.invoke(app, ["service", "uninstall"], obj=deps)
     second = runner.invoke(app, ["service", "uninstall"], obj=deps)

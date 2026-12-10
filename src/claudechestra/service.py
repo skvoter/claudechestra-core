@@ -9,6 +9,8 @@ no ``sudo``, and nothing outside ``~/Library/LaunchAgents/`` and the agent's log
 
 import os
 import plistlib
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -23,6 +25,12 @@ LAUNCHD_LOG = Path("Library/Logs/claudechestra/launchd.log")
 LAUNCHD_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 """launchd's default ``PATH`` lacks Homebrew, so tools like ``ffmpeg`` would not be found."""
 THROTTLE_S = 60
+WAIT_POLL_S = 0.5
+WAIT_POLLS = 60
+"""After ``bootout`` returns, launchd can hold the job a few seconds more (``state =
+SIGTERMed``) and refuses to bootstrap it again; wait up to 30 s, past its 20 s exit timeout."""
+
+Sleep = Callable[[float], None]
 
 
 class AgentSpec(BaseModel):
@@ -116,19 +124,33 @@ def _is_loaded(label: str, uid: int, runner: CommandRunner) -> bool:
     return runner.run(["launchctl", "print", _service(uid, label)]).exit_code == 0
 
 
-def _bootout(label: str, uid: int, runner: CommandRunner) -> str | None:
-    """Stop and unload the agent (SIGTERM, then SIGKILL after launchd's exit timeout)."""
+def _bootout(label: str, uid: int, runner: CommandRunner, sleep: Sleep) -> str | None:
+    """Stop and unload the agent (SIGTERM, then SIGKILL after launchd's exit timeout), and
+    wait until launchd has dropped it. Returns an error message, or ``None``."""
     out = runner.run(["launchctl", "bootout", _service(uid, label)])
-    return None if out.exit_code == 0 else out.output
+    if out.exit_code != 0:
+        return out.output
+    for _ in range(WAIT_POLLS):
+        if not _is_loaded(label, uid, runner):
+            return None
+        sleep(WAIT_POLL_S)
+    waited = WAIT_POLLS * WAIT_POLL_S
+    return f"launchd is still stopping {label} after {waited:g} s; run the command again"
 
 
 def install_agent(
-    spec: AgentSpec, agents_dir: Path, uid: int, runner: CommandRunner
+    spec: AgentSpec,
+    agents_dir: Path,
+    uid: int,
+    runner: CommandRunner,
+    *,
+    sleep: Sleep = time.sleep,
 ) -> InstallOutcome:
     """Write the plist and load it, doing only what is needed.
 
     An agent whose plist is unchanged and loaded is left alone (never restarted). A changed
-    plist is booted out first if loaded, so launchd picks up the new one.
+    plist is booted out first if loaded (waiting until launchd has let go of it), so launchd
+    picks up the new one.
     """
     plist = agents_dir / f"{spec.label}.plist"
     content = plist_bytes(spec)
@@ -143,7 +165,7 @@ def install_agent(
         action: Literal["installed", "updated", "loaded"] = "loaded"
     else:
         action = "installed" if old is None else "updated"
-        if loaded and (error := _bootout(spec.label, uid, runner)) is not None:
+        if loaded and (error := _bootout(spec.label, uid, runner, sleep)) is not None:
             return InstallOutcome(action, plist, error)
         plist.write_bytes(content)
 
@@ -152,12 +174,17 @@ def install_agent(
 
 
 def uninstall_agent(
-    label: str, agents_dir: Path, uid: int, runner: CommandRunner
+    label: str,
+    agents_dir: Path,
+    uid: int,
+    runner: CommandRunner,
+    *,
+    sleep: Sleep = time.sleep,
 ) -> UninstallOutcome:
     """Boot the agent out if loaded and delete its plist; nothing to do is not an error."""
     plist = agents_dir / f"{label}.plist"
     loaded = _is_loaded(label, uid, runner)
-    if loaded and (error := _bootout(label, uid, runner)) is not None:
+    if loaded and (error := _bootout(label, uid, runner, sleep)) is not None:
         return UninstallOutcome("removed", plist, error)
     if not loaded and not plist.exists():
         return UninstallOutcome("not_installed", plist)

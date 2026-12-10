@@ -74,9 +74,8 @@ It stops the agent and removes its plist. Running it when nothing is installed i
   finishes the current poll cycle and exits. launchd kills it 20 s later if a run is still
   going. That task is marked `failed` ("Run interrupted") when the daemon starts again, and is
   never re-run on its own.
-- If `service install` fails with `Bootstrap failed: 5: Input/output error` right after an
-  update, launchd was still removing the old agent. Run the command again: it loads the plist
-  it already wrote.
+- Updating or uninstalling a running agent waits for it to stop, up to 30 s. If launchd is
+  still stopping it after that, the command says so and changes nothing more: run it again.
 - The Mac must be on and awake for tasks to run. Prevent sleep while plugged in (System
   Settings → Battery/Energy → "Prevent automatic sleeping when the display is off"), or keep
   it awake for a while with `caffeinate -i`. The agent does not do this for you.
