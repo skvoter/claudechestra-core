@@ -22,14 +22,9 @@ from claudechestra.doctor import (
     run_checks,
 )
 from claudechestra.models import ModuleStatus
-from claudechestra.modules.install import (
-    CommandRunner,
-    InstallSource,
-    SubprocessRunner,
-    install_argv,
-    parse_source,
-)
+from claudechestra.modules.install import InstallSource, install_argv, parse_source
 from claudechestra.modules.loader import load_modules
+from claudechestra.process import CommandRunner, SubprocessRunner
 
 app = typer.Typer()
 module_app = typer.Typer(help="Install and list modules.", no_args_is_help=True)

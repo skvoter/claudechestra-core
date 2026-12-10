@@ -23,9 +23,9 @@ from claudechestra.models import (
     Task,
     TaskStatus,
 )
-from claudechestra.modules.install import CommandOutput
 from claudechestra.modules.loader import LoadReport, ModuleReport
 from claudechestra.modules.registry import SkillRegistry
+from claudechestra.process import CommandOutput
 from claudechestra.vault.kb import KBPathError
 from claudechestra.vault.note import (
     SectionName,
