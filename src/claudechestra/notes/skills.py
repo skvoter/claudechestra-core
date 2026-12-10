@@ -28,10 +28,14 @@ other than tab, newline and carriage return, which collapse to spaces instead.""
 MAX_TAGS = 10
 
 
+def clean_name(text: str) -> str:
+    """A file or folder name: unsafe characters removed, whitespace collapsed, no leading dot."""
+    return " ".join(FORBIDDEN.sub("", text).split()).lstrip(".")
+
+
 def note_filename(title: str) -> str:
-    """The note's file name: unsafe characters removed, whitespace collapsed, ``.md`` added."""
-    name = " ".join(FORBIDDEN.sub("", title).split()).lstrip(".")
-    return f"{name}.md"
+    """The note's file name: the cleaned title with ``.md`` added."""
+    return f"{clean_name(title)}.md"
 
 
 class WriteNoteInputs(BaseModel):

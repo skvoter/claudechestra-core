@@ -9,6 +9,7 @@ from ruamel.yaml import YAML
 from claudechestra.notes.skills import (
     WriteNote,
     WriteNoteInputs,
+    clean_name,
     note_filename,
     render_frontmatter,
 )
@@ -43,6 +44,7 @@ def test_writes_note_under_kb_notes(env: Env) -> None:
 )
 def test_note_filename(title: str, filename: str) -> None:
     assert note_filename(title) == filename
+    assert clean_name(title) + ".md" == filename
 
 
 @pytest.mark.parametrize(
