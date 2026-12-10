@@ -293,3 +293,38 @@ Note: the daemon log is always `~/Library/Logs/claudechestra/core.log`, the same
 
 1. Open question 1 from the task: never restart an unchanged agent. I'm implementing the proposal (no restart; `kickstart -k` stays the documented way) unless you say otherwise.
 2. Is it OK that the `SubprocessRunner` tests move to `tests/test_process.py`, with bodies unchanged and imports updated, instead of adding a re-export shim in `modules/install.py`?
+
+## Revision 1 (after the live check): wait for launchd to drop the old agent
+
+**What happened.** The live check (steps 1-6 passed) exercised the update path against the real daemon:
+- `service install --config <scratch-b>` while the agent was running with `<scratch>`;
+- `bootout` exited 0, but launchd still held the job: `state = SIGTERMed`, same pid;
+- the immediate `bootstrap` failed with `Bootstrap failed: 5: Input/output error`;
+- about 5 s later the job was gone, and re-running `service install` reported `Loaded` and started the daemon with the new config.
+
+The integration test had already seen the same lag once with `/usr/bin/true`: `launchctl print` still exited 0 right after `bootout`. So risk 1 is real. Without a fix, every update of a running daemon fails the first time.
+
+**Change.** After a successful `bootout`, both `install_agent` and `uninstall_agent` wait until `launchctl print` reports the agent gone:
+- the poll runs every 0.5 s, at most 60 times (30 s: launchd's 20 s exit timeout plus margin);
+- if the agent is still there after that, the result is an `error`: `launchd is still stopping <label> after 30 s; run the command again`;
+  - install writes nothing;
+  - uninstall keeps the plist.
+- The wait is injected: `install_agent(..., sleep=time.sleep)` and `uninstall_agent(..., sleep=time.sleep)`. Unit tests pass a recording fake `sleep`, so nothing really waits and nothing is mocked.
+
+**Tests first** (`tests/test_service.py`):
+- update while loaded:
+  - script `print`→0, `bootout`→0, `print`→0, `print`→0, `print`→113, `bootstrap`→0;
+  - the plist is written only after the agent is gone, and `bootstrap` comes last;
+  - `sleep` was called twice with 0.5.
+- timeout: `print` stays 0 after `bootout` → `error` mentions "still stopping", the old plist is unchanged, there is no `bootstrap`, and `sleep` was called 60 times.
+- uninstall while loaded waits the same way; on timeout the `error` is set and the plist is kept.
+- The existing scripts gain the post-`bootout` `print`→113 answer.
+
+**Other changes:**
+- `tests/test_launchd.py`: the test-side `gone()` helper goes. `uninstall_agent` now returns only once the job is gone, so the test asserts `not loaded()` right away.
+- `deploy/README.md`: the "Bootstrap failed: 5" note becomes "install and uninstall wait up to 30 s for a running daemon to stop".
+
+**Live check, re-run of steps 7-8** against a running daemon:
+- wait for a new `cycle 1 done` line after a marker;
+- switch config → `Updated`, with no error, a new pid, `--config <scratch-b>` and a cycle in `core.log`;
+- `service uninstall` while it runs → `Removed`, and `launchctl print` is non-zero right after.
