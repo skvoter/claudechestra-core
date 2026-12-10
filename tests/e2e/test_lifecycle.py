@@ -266,6 +266,21 @@ def test_write_note_is_committed_to_kb(e2e: Lifecycle) -> None:
     assert "KB/notes/Live check.md" in touched
 
 
+def test_write_note_in_folder_is_committed(e2e: Lifecycle) -> None:
+    planned = plan_task(e2e, "Folder note")
+    assert "notes.write_note" in planned
+
+    phone_set(e2e, planned, TaskStatus.APPROVED)
+    e2e.cycle()
+
+    done = phone_read(e2e.vaults, e2e.task)
+    assert status(done) == TaskStatus.DONE
+    note = "KB/notes/music projects/Folder check.md"
+    assert (e2e.vaults.phone / note).read_text() == "In a folder.\n"
+    touched = assert_agent_commits_clean(e2e, {"notes"})
+    assert {p for p in touched if p.startswith("KB/")} == {note}
+
+
 def test_edit_note_changes_only_that_note(e2e: Lifecycle) -> None:
     phone_push(e2e.vaults, "KB/notes/Shopping.md", "# Shopping\n\n- milk\n", "owner note")
     planned = plan_task(e2e, "Edit")

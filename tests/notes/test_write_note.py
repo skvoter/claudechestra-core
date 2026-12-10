@@ -1,6 +1,7 @@
 """The built-in ``notes.write_note`` skill: new notes under ``KB/notes/``, never overwriting."""
 
 import re
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -178,3 +179,146 @@ def test_tagged_note_never_overwrites(env: Env) -> None:
         WriteNote().run(env.ctx, tagged(["a"]))
 
     assert env.kb.read("notes/Shopping list.md") == "owner\n"
+
+
+# --- folder: subfolders of KB/notes/ (task 040) ------------------------------------------------
+
+
+def in_folder(folder: str, title: str = "T", tags: list[str] | None = None) -> WriteNoteInputs:
+    return WriteNoteInputs(title=title, body="x\n", folder=folder, tags=tags or [])
+
+
+def tree(root: Path) -> dict[str, str]:
+    return {
+        p.relative_to(root).as_posix(): p.read_text() if p.is_file() else "<dir>"
+        for p in sorted(root.rglob("*"))
+    }
+
+
+def test_folder_defaults_to_none() -> None:
+    assert inputs().folder == ""
+
+
+@pytest.mark.parametrize(
+    ("given", "cleaned"),
+    [
+        ("music projects", "music projects"),
+        ("a/b/c", "a/b/c"),
+        ("/a//b/", "a/b"),
+        ("a:b", "ab"),
+        (".hidden", "hidden"),
+        ("  x  ", "x"),
+        ("Projects/Claudechestra", "Projects/Claudechestra"),
+        ("", ""),
+        ("/", ""),
+    ],
+)
+def test_folder_is_cleaned(given: str, cleaned: str) -> None:
+    assert in_folder(given).folder == cleaned
+
+
+@pytest.mark.parametrize("folder", ["a/b/c/d", "..", ".", "a/../b", "a/*?/b", " . "])
+def test_bad_folder_rejected(folder: str) -> None:
+    with pytest.raises(ValidationError):
+        in_folder(folder)
+
+
+@pytest.mark.parametrize("folder", ["notes/x", "Notes/x", "KB/x", "kb", "notes"])
+def test_folder_repeating_the_base_path_rejected(folder: str) -> None:
+    with pytest.raises(ValidationError, match="relative to KB/notes/"):
+        in_folder(folder)
+
+
+def test_schema_tells_the_planner_when_to_use_folder() -> None:
+    folder = WriteNoteInputs.model_json_schema()["properties"]["folder"]
+
+    assert "only when" in folder["description"].lower()
+    assert "KB/notes/" in folder["description"]
+
+
+def test_skill_mentions_subfolders() -> None:
+    assert "subfolder" in WriteNote().description
+
+
+def test_missing_folder_is_created(env: Env) -> None:
+    result = WriteNote().run(env.ctx, in_folder("music projects", "Mixtape"))
+
+    assert env.kb.read("notes/music projects/Mixtape.md") == "x\n"
+    assert env.kb.touched_paths() == ["KB/notes/music projects/Mixtape.md"]
+    assert result.outputs == ["KB/notes/music projects/Mixtape.md"]
+    assert result.message == (
+        "Wrote KB/notes/music projects/Mixtape.md (new folder KB/notes/music projects/)"
+    )
+
+
+def test_existing_folder_is_reused(env: Env) -> None:
+    env.kb.write("notes/music projects/Old.md", "old\n")
+
+    result = WriteNote().run(env.ctx, in_folder("music projects", "New"))
+
+    assert env.kb.read("notes/music projects/New.md") == "x\n"
+    assert result.message == "Wrote KB/notes/music projects/New.md"
+
+
+def test_nested_folder_new_below_existing(env: Env) -> None:
+    env.kb.write("notes/a/Old.md", "old\n")
+
+    result = WriteNote().run(env.ctx, in_folder("a/b"))
+
+    assert env.kb.read("notes/a/b/T.md") == "x\n"
+    assert result.message.endswith("(new folder KB/notes/a/b/)")
+
+
+def test_existing_note_in_folder_is_not_overwritten(env: Env) -> None:
+    env.kb.write("notes/f/T.md", "owner\n")
+    before = env.kb.touched_paths()
+
+    with pytest.raises(FileExistsError, match=r"KB/notes/f/T\.md"):
+        WriteNote().run(env.ctx, in_folder("f"))
+
+    assert env.kb.read("notes/f/T.md") == "owner\n"
+    assert env.kb.touched_paths() == before
+
+
+@pytest.mark.parametrize(
+    ("existing", "folder", "named"),
+    [
+        ("notes/music projects/Old.md", "Music Projects", "KB/notes/music projects/"),
+        ("notes/a/sub/Old.md", "a/Sub", "KB/notes/a/sub/"),
+        ("notes/A/Old.md", "a/new", "KB/notes/A/"),
+    ],
+)
+def test_case_only_folder_clash_fails_and_writes_nothing(
+    env: Env, existing: str, folder: str, named: str
+) -> None:
+    env.kb.write(existing, "old\n")
+    before, touched = tree(env.kb_root), env.kb.touched_paths()
+
+    with pytest.raises(ValueError, match=f"folder exists as '{re.escape(named)}'"):
+        WriteNote().run(env.ctx, in_folder(folder))
+
+    assert tree(env.kb_root) == before
+    assert env.kb.touched_paths() == touched
+
+
+def test_same_title_in_two_folders(env: Env) -> None:
+    WriteNote().run(env.ctx, in_folder("a"))
+    WriteNote().run(env.ctx, in_folder("b"))
+
+    assert env.kb.touched_paths() == ["KB/notes/a/T.md", "KB/notes/b/T.md"]
+
+
+def test_tags_with_folder(env: Env) -> None:
+    WriteNote().run(env.ctx, in_folder("f", tags=["music"]))
+
+    assert env.kb.read("notes/f/T.md") == "---\ntags:\n  - music\n---\n\nx\n"
+
+
+def test_preview_matches_run_with_folder(env: Env) -> None:
+    skill = WriteNote()
+    given = in_folder("music projects/2026", "Mixtape")
+
+    preview = skill.preview(given, env.out)
+
+    assert preview.outputs == ["KB/notes/music projects/2026/Mixtape.md"]
+    assert preview.outputs == skill.run(env.ctx, given).outputs
