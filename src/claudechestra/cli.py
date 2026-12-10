@@ -1,6 +1,7 @@
 """Command-line interface."""
 
 import logging
+import os
 import sys
 import threading
 from dataclasses import dataclass, replace
@@ -12,7 +13,13 @@ from pydantic import TypeAdapter, ValidationError
 
 from claudechestra import __version__
 from claudechestra.config import ConfigError, load_config
-from claudechestra.daemon import RunDeps, build_daemon, configure_logging, install_stop_handlers
+from claudechestra.daemon import (
+    LOG_FILE,
+    RunDeps,
+    build_daemon,
+    configure_logging,
+    install_stop_handlers,
+)
 from claudechestra.doctor import (
     NOT_ENABLED,
     DoctorDeps,
@@ -22,18 +29,27 @@ from claudechestra.doctor import (
     run_checks,
 )
 from claudechestra.models import ModuleStatus
-from claudechestra.modules.install import (
-    CommandRunner,
-    InstallSource,
-    SubprocessRunner,
-    install_argv,
-    parse_source,
-)
+from claudechestra.modules.install import InstallSource, install_argv, parse_source
 from claudechestra.modules.loader import load_modules
+from claudechestra.process import CommandRunner, SubprocessRunner
+from claudechestra.service import (
+    CORE_LABEL,
+    InstallOutcome,
+    agents_dir,
+    core_agent,
+    install_agent,
+    plist_bytes,
+    uninstall_agent,
+)
 
 app = typer.Typer()
 module_app = typer.Typer(help="Install and list modules.", no_args_is_help=True)
 app.add_typer(module_app, name="module")
+service_app = typer.Typer(
+    help="Run the daemon in the background: install or remove its launchd agent.",
+    no_args_is_help=True,
+)
+app.add_typer(service_app, name="service")
 log = logging.getLogger("claudechestra.cli")
 
 TRUST_WARNING = (
@@ -280,3 +296,111 @@ def _next_steps(modules: list[ModuleStatus], config_path: Path) -> None:
         step += 1
     typer.echo(f"  {step}. run: claudechestra doctor")
     typer.echo(f"  {step + 1}. restart the daemon, so it loads the module")
+
+
+# --- claudechestra service ... --------------------------------------------------------------
+
+LAUNCHCTL_TIMEOUT_S = 60
+"""``bootout`` waits for the daemon to stop: up to launchd's 20 s exit timeout."""
+
+
+@dataclass(frozen=True)
+class ServiceDeps:
+    """What `service` commands read from the machine; tests pass their own through the context."""
+
+    doctor: DoctorDeps
+    """Its ``config_path`` is the default config and its ``home`` the home folder."""
+    runner: CommandRunner
+    python: str
+    """The interpreter launchd runs: the one running this command."""
+    uid: int
+
+    @classmethod
+    def from_environment(cls) -> "ServiceDeps":
+        return cls(
+            doctor=DoctorDeps.from_environment(),
+            runner=SubprocessRunner(timeout_s=LAUNCHCTL_TIMEOUT_S),
+            python=sys.executable,
+            uid=os.getuid(),
+        )
+
+
+def _service_deps(ctx: typer.Context) -> ServiceDeps:
+    return ctx.obj if isinstance(ctx.obj, ServiceDeps) else ServiceDeps.from_environment()
+
+
+_INSTALLED = {
+    "installed": "Installed {label}: {plist}",
+    "updated": "Updated {label}: {plist} (a running daemon was restarted after its cycle)",
+    "loaded": "Loaded {label}: {plist}",
+    "unchanged": "{label} is already installed and loaded; nothing changed: {plist}",
+}
+
+
+@service_app.command("install")
+def service_install(
+    ctx: typer.Context,
+    config: ConfigOption = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="Install even if claudechestra doctor fails.")
+    ] = False,
+    print_only: Annotated[
+        bool, typer.Option("--print", help="Print the plist and change nothing.")
+    ] = False,
+) -> None:
+    """Install the launchd agent that runs the daemon at login, with this Python and config."""
+    deps = _service_deps(ctx)
+    config_path = config if config is not None else deps.doctor.config_path
+    if not config_path.is_file():
+        typer.echo(f"claudechestra service install: config not found: {config_path}", err=True)
+        raise typer.Exit(1)
+    home = deps.doctor.home
+    spec = core_agent(Path(deps.python), config_path, home)
+    if print_only:
+        typer.echo(plist_bytes(spec).decode(), nl=False)
+        return
+    if not force:
+        results = run_checks(replace(deps.doctor, config_path=config_path))
+        if exit_code(results):
+            typer.echo(render_text(results), err=True)
+            typer.echo("claudechestra service install: fix these first, or use --force", err=True)
+            raise typer.Exit(1)
+
+    outcome = install_agent(spec, agents_dir(home), deps.uid, deps.runner)
+    if outcome.error is not None:
+        typer.echo(outcome.error, err=True)
+        typer.echo(
+            f"claudechestra service install: launchctl failed; plist: {outcome.plist}", err=True
+        )
+        raise typer.Exit(1)
+    _installed(outcome, spec.program_arguments, home, spec.log_path, deps.uid)
+
+
+def _installed(
+    outcome: InstallOutcome, argv: list[str], home: Path, launchd_log: Path, uid: int
+) -> None:
+    typer.echo(_INSTALLED[outcome.action].format(label=CORE_LABEL, plist=outcome.plist))
+    typer.echo(f"  runs: {' '.join(argv)}")
+    typer.echo(f"  logs: {home / LOG_FILE} (daemon), {launchd_log} (crashes)")
+    typer.echo("Pause: create Agent/STOP.md in the vault; delete it to resume.")
+    typer.echo(f"Restart (e.g. after an upgrade): launchctl kickstart -k gui/{uid}/{CORE_LABEL}")
+    typer.echo("Uninstall: claudechestra service uninstall")
+
+
+@service_app.command("uninstall")
+def service_uninstall(ctx: typer.Context) -> None:
+    """Stop the daemon's launchd agent and remove it; nothing to do is not an error."""
+    deps = _service_deps(ctx)
+    outcome = uninstall_agent(CORE_LABEL, agents_dir(deps.doctor.home), deps.uid, deps.runner)
+    if outcome.error is not None:
+        typer.echo(outcome.error, err=True)
+        typer.echo(
+            f"claudechestra service uninstall: launchctl bootout failed; plist kept: "
+            f"{outcome.plist}",
+            err=True,
+        )
+        raise typer.Exit(1)
+    if outcome.action == "not_installed":
+        typer.echo(f"{CORE_LABEL} is not installed")
+    else:
+        typer.echo(f"Removed {CORE_LABEL}: {outcome.plist}")

@@ -8,7 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from claudechestra.cli import ModuleDeps, app
-from claudechestra.modules.install import CommandOutput
+from claudechestra.process import CommandOutput
 from tests.fakes import FakeCommandRunner
 from tests.modules.test_loader import FAKE, OPS
 from tests.rundeps import make_deps, write_config
