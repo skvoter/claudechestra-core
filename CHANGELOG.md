@@ -1,11 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 — 2026-12-11
+
+Backward-compatible: modules pinned to `>=0.1,<0.2` keep loading. Install from the git tag `v0.1.3`.
+
+### Modules
+
+- `claudechestra module add SOURCE` installs a module into the core's environment, from GitHub (`github:<owner>/<repo>[@<ref>]`) or a local folder (`path:<dir>`, installed editable). It asks first (`--yes` skips that) and then shows the module's id, version and status and how to enable it.
+- `claudechestra module list` shows every installed module with its version, whether it is enabled, disabled or invalid, and its system requirements (`--json` for a list).
+- Starter notes: a module that ships a `kb_seed/` folder gets those notes copied into `KB/<module id>/` once, by the daemon at startup, in one `agent:` commit. Notes you delete or edit are never brought back or overwritten. Each seeding is logged as a `module_seeded` event.
+- Built-in `notes` module 0.5.0:
+  - `notes.list_tags` lists every tag used in `KB/notes/` with its count.
+  - `notes.find_untagged` lists the notes that have no tags.
+  - `notes.rename_tag` renames a tag in the frontmatter of every note the plan lists, or merges it into a tag the note already has. Only that exact tag changes: nested tags (`project/x` when renaming `project`), inline `#tags` and the rest of the note stay as they are. If a listed note is missing or no longer has the tag, nothing is changed.
+  - `notes.write_note` can put the new note in a subfolder of `KB/notes/`, creating it if needed, when the task asks for a folder. Without one it writes to `KB/notes/` as before.
 
 ### Running in the background
 
 - `claudechestra service install` installs the launchd agent that runs the daemon at login, replacing the manual `sed`/`launchctl` steps. It runs the installing environment's Python with `--config <absolute path>`, refuses when `doctor` fails (`--force` skips that), and `--print` shows the plist without changing anything. Re-running it is safe and never restarts an unchanged agent. `claudechestra service uninstall` removes it.
 - The plist template `deploy/com.claudechestra.core.plist` is gone: the plist is generated in code. An agent installed from the template is replaced by the next `service install`.
+
+### Upgrading
+
+- No config changes are needed.
+- If you installed the launchd agent from the old plist template, run `claudechestra service install` once to replace it.
 
 ## 0.1.2 — 2026-12-09
 
