@@ -60,6 +60,10 @@ Specs: `../claudechestra-develop/specs/module-contract.md` ("Rules for module au
 - Network rules and per-skill system requirements (needed by `audio_mastering.download_track`, its own core task).
 - Changing `preview` to see settings.
 
+## Decisions
+
+- `exists` answers for files and folders alike; a skill that needs "is a file" checks the suffix itself (owner, 2026-12-11).
+
 ## Open questions
 
-- [Guess] `exists` answers for files and folders alike. A skill that needs "is a file" checks the suffix itself.
+None.
