@@ -41,6 +41,8 @@ def test_unknown_skill(tmp_path: Path, name: str) -> None:
         reg.get(name)
     with pytest.raises(UnknownSkillError):
         reg.settings_for(name)
+    with pytest.raises(UnknownSkillError):
+        reg.network_for(name)
 
 
 def test_disabled_module_skill_is_unknown(tmp_path: Path) -> None:

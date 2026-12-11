@@ -383,6 +383,18 @@ class BrokenCheckSkill(_FakeSkillBase):
         return SkillResult(outputs=[], message="ran")
 
 
+class FetchSkill(_FakeSkillBase):
+    """A skill whose module declares network hosts for it (``FETCH_HOSTS``); fetches nothing."""
+
+    name = "fake.fetch"
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        return SkillResult(outputs=[], message="fetched")
+
+
+FETCH_HOSTS = ("example.com", "cdn.example.net")
+
+
 FAKE_RUNNER_SKILLS: tuple[Skill, ...] = (
     WriteFileSkill(),
     FailSkill(),
@@ -396,6 +408,7 @@ FAKE_RUNNER_SKILLS: tuple[Skill, ...] = (
     CommandSkill(),
     CheckedPathSkill(),
     BrokenCheckSkill(),
+    FetchSkill(),
 )
 
 
@@ -405,7 +418,13 @@ def fake_skill_registry() -> SkillRegistry:
         LoadReport(
             modules=(
                 ModuleReport(
-                    "fake", "0.1.0", "enabled", (), FAKE_RUNNER_SKILLS, FakeModuleSettings()
+                    "fake",
+                    "0.1.0",
+                    "enabled",
+                    (),
+                    FAKE_RUNNER_SKILLS,
+                    FakeModuleSettings(),
+                    network={"fake.fetch": FETCH_HOSTS},
                 ),
                 ModuleReport(
                     "off", "0.1.0", "disabled", (), (OffModuleSkill(),), FakeModuleSettings()
@@ -415,7 +434,9 @@ def fake_skill_registry() -> SkillRegistry:
     )
 
 
-def fake_step(skill: Skill, risk: Risk | None = None, **inputs: object) -> Step:
+def fake_step(
+    skill: Skill, risk: Risk | None = None, network: Sequence[str] = (), **inputs: object
+) -> Step:
     """A plan step for ``skill``, copying its risk unless ``risk`` is given."""
     return Step(
         skill=skill.name,
@@ -423,6 +444,7 @@ def fake_step(skill: Skill, risk: Risk | None = None, **inputs: object) -> Step:
         outputs=[],
         commands=[],
         risk=skill.risk if risk is None else risk,
+        network=list(network),
     )
 
 
@@ -432,12 +454,14 @@ class FakeRunLog:
     def __init__(self, ctx: RunContext) -> None:
         self.path = f"Agent/Logs/{ctx.run_id}.md"
         self.entries: list[str] = []
+        self.steps: list[Step] = []
         self.result: RunResult | None = None
 
     def begin(self, plan: Plan, ctx: RunContext) -> None:
         self.entries.append(f"begin {ctx.run_id}")
 
     def step(self, index: int, step: Step) -> None:
+        self.steps.append(step)
         self.entries.append(f"step {index + 1} {step.skill}")
 
     def line(self, text: str) -> None:

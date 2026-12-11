@@ -215,3 +215,20 @@ def test_root_home_redacts_nothing(tmp_path: Path) -> None:
     log.begin(a_plan(), ctx(tmp_path))
     log.line("/etc/hosts")
     assert "- /etc/hosts\n" in (tmp_path / "vault" / log.path).read_text()
+
+
+def test_step_records_its_network_hosts(tmp_path: Path) -> None:
+    log = make_log(tmp_path)
+    plan = a_plan()
+    log.begin(plan, ctx(tmp_path))
+    log.step(0, plan.steps[0].model_copy(update={"network": ["youtube.com", "youtu.be"]}))
+    text = (tmp_path / "vault" / log.path).read_text()
+    assert "## Step 1: audio.master_track\n\nNetwork: youtube.com, youtu.be\n\n```json" in text
+
+
+def test_step_without_hosts_has_no_network_line(tmp_path: Path) -> None:
+    log = make_log(tmp_path)
+    plan = a_plan()
+    log.begin(plan, ctx(tmp_path))
+    log.step(0, plan.steps[0])
+    assert "Network" not in (tmp_path / "vault" / log.path).read_text()

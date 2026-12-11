@@ -153,3 +153,39 @@ def test_step_without_inputs_outputs_or_commands_says_none() -> None:
     assert "**Inputs:** none" in text
     assert "**Outputs:** none" in text
     assert "**Commands:** none" in text
+
+
+# --- network hosts (task 044) --------------------------------------------------------------------
+
+
+def network_plan(*hosts: str) -> Plan:
+    plan = make_plan()
+    return plan.model_copy(
+        update={"steps": [plan.steps[0].model_copy(update={"network": list(hosts)})]}
+    )
+
+
+def test_network_line_after_risk_only_when_hosts_are_declared() -> None:
+    with_hosts = render_plan(network_plan("youtube.com", "youtu.be"))
+    assert "- **Risk:** write\n- **Network:** youtube.com, youtu.be\n" in with_hosts
+    assert "Network" not in render_plan(make_plan()).replace('"network"', "")
+
+
+def test_a_plan_without_hosts_renders_as_before_044() -> None:
+    """Plans written before 044 must keep their hash: no Network line, no ``network`` key."""
+    old_data = (
+        '{"steps":[{"skill":"audio.master_track","inputs":{"source":"~/Music/beat_042.wav",'
+        '"lufs":-14},"outputs":["~/AgentOutput/20261205-2110-a3f9/beat_042.wav"],'
+        '"commands":["ffmpeg -i beat_042.wav -af loudnorm out.wav"],"risk":"write"}],'
+        '"summary":"Master the track.","run_id":"20261205-2110-a3f9"}'
+    )
+    rendered = render_plan(make_plan())
+    assert f"<!-- plan:data {old_data} -->" in rendered
+    assert parse_plan_block(rendered) == make_plan()
+
+
+def test_hosts_change_the_hash_and_round_trip() -> None:
+    one = render_plan(network_plan("youtube.com"))
+    two = render_plan(network_plan("youtube.com", "youtu.be"))
+    assert plan_sha(one) != plan_sha(two) != plan_sha(render_plan(make_plan()))
+    assert parse_plan_block(two) == network_plan("youtube.com", "youtu.be")
