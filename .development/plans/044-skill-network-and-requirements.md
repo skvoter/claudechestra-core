@@ -116,6 +116,7 @@ See step 12; companion change in `claudechestra-develop`.
 ## Review decisions
 
 - Guess 3 approved: an unavailable skill is a doctor `warn` (owner, 2026-12-11).
+- Guess 1 approved: hosts are compared as ordered lists, so a reorder alone fails the run (owner, 2026-12-11).
 - Branch `044-skill-network-and-requirements`, its own PR; stacked on `043-skill-check-at-planning`
   because it uses the planner's `SkillLookup` from 043 (owner asked for per-task branches, in
   order when not parallel).
