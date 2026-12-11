@@ -43,6 +43,8 @@ from claudechestra.runner.local import (
 )
 from claudechestra.vault.kb import MarkdownKnowledgeBase
 from tests.fakes import (
+    BrokenCheckSkill,
+    CheckedPathSkill,
     CommandInputs,
     CommandSkill,
     DestructiveSkill,
@@ -535,3 +537,45 @@ def test_command_helper_shares_the_run_deadline(tmp_path: Path) -> None:
         pytest.fail("the helper's timeout never fired before the run's within a 12 s timeout")
     assert time.monotonic() - started < timeout_s + 12
     assert result.status == "done"
+
+
+# --- skill checks before the run (task 043) -----------------------------------------------------
+
+
+def test_refused_check_fails_the_run_before_any_step(env: Env) -> None:
+    ctx = env.ctx()
+    missing = env.inputs / "gone.wav"
+    result = env.runner.run(
+        plan(
+            fake_step(WriteFileSkill(), name="a.txt", text="A"),
+            fake_step(CheckedPathSkill(), path=str(missing)),
+        ),
+        ctx,
+    )
+    expected = f"step 2 (fake.checked): {missing} does not exist"
+    assert result.status == "failed"
+    assert result.errors == [expected]
+    assert expected in env.log.entries
+    assert not any(e.startswith("step 1 ") for e in env.log.entries)
+    assert not ctx.output_dir.exists()
+
+
+def test_crashing_check_fails_the_run_with_the_error(env: Env) -> None:
+    ctx = env.ctx()
+    result = env.runner.run(plan(fake_step(BrokenCheckSkill())), ctx)
+    assert result.errors == [
+        "step 1 (fake.broken_check): check failed: RuntimeError: check exploded"
+    ]
+    assert not ctx.output_dir.exists()
+
+
+def test_passing_check_sees_read_roots_and_kb_then_runs(env: Env) -> None:
+    song = env.inputs / "song.wav"
+    song.write_bytes(b"RIFF")
+    (env.vault / "KB" / "fake" / "profiles").mkdir(parents=True)
+    (env.vault / "KB" / "fake" / "profiles" / "default.md").write_text("# default\n")
+
+    result = env.runner.run(plan(fake_step(CheckedPathSkill(), path=str(song))), env.ctx())
+
+    assert result.status == "done", result.errors
+    assert f"step 1 done: checked {song}" in env.log.entries

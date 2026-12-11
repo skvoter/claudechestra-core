@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from claudechestra.interfaces import RunContext, Skill, SkillContext
+from claudechestra.interfaces import CheckContext, RunContext, Skill, SkillContext
 from claudechestra.models import (
     CommandRecord,
     Event,
@@ -187,6 +187,8 @@ class FakeRunner:
 
 class FakeModuleSettings(BaseModel):
     greeting: str = "hi"
+    allowed: str = "/"
+    """Folder ``CheckedPathSkill`` accepts paths under."""
 
 
 class NameTextInputs(BaseModel):
@@ -339,6 +341,48 @@ class CommandSkill(_FakeSkillBase):
         return SkillResult(outputs=[], message=f"exit {result.exit_code}")
 
 
+class CheckedInputs(BaseModel):
+    path: str
+    profile: str = "default"
+
+
+class CheckedPathSkill(_FakeSkillBase):
+    """A ``CheckedSkill``: refuses a path outside ``settings.allowed``, a missing path and a
+    profile with no note under ``KB/fake/profiles/``."""
+
+    name = "fake.checked"
+    inputs: type[BaseModel] = CheckedInputs
+
+    def check(self, inputs: BaseModel, ctx: CheckContext) -> None:
+        assert isinstance(inputs, CheckedInputs)
+        allowed = getattr(ctx.settings, "allowed", None)
+        if allowed is None or not Path(inputs.path).is_relative_to(allowed):
+            raise ValueError(f"{inputs.path} is not under {allowed}")
+        if not ctx.exists(inputs.path):
+            raise ValueError(f"{inputs.path} does not exist")
+        try:
+            ctx.kb.read(f"fake/profiles/{inputs.profile}.md")
+        except FileNotFoundError:
+            known = ", ".join(n.title for n in ctx.kb.list_notes("fake/profiles")) or "none"
+            raise ValueError(f"no profile {inputs.profile!r}; profiles: {known}") from None
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        assert isinstance(inputs, CheckedInputs)
+        return SkillResult(outputs=[], message=f"checked {inputs.path}")
+
+
+class BrokenCheckSkill(_FakeSkillBase):
+    """A ``CheckedSkill`` whose ``check`` crashes."""
+
+    name = "fake.broken_check"
+
+    def check(self, inputs: BaseModel, ctx: CheckContext) -> None:
+        raise RuntimeError("check exploded")
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        return SkillResult(outputs=[], message="ran")
+
+
 FAKE_RUNNER_SKILLS: tuple[Skill, ...] = (
     WriteFileSkill(),
     FailSkill(),
@@ -350,6 +394,8 @@ FAKE_RUNNER_SKILLS: tuple[Skill, ...] = (
     DestructiveSkill(),
     LogSkill(),
     CommandSkill(),
+    CheckedPathSkill(),
+    BrokenCheckSkill(),
 )
 
 

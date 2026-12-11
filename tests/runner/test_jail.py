@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 
 from claudechestra.interfaces import Files
-from claudechestra.runner.jail import JailedFiles, JailPolicyError, PathJail, vault_overlaps
+from claudechestra.runner.jail import (
+    JailedFiles,
+    JailPolicyError,
+    PathJail,
+    readable_path,
+    vault_overlaps,
+)
 
 
 @dataclass
@@ -386,3 +392,22 @@ def test_vault_overlaps_keeps_only_overlapping_roots_in_order(vault: Path, tmp_p
     inside = vault / "x"
     assert vault_overlaps([music, vault, inside], vault) == [vault, inside]
     assert vault_overlaps([music], vault) == []
+
+
+# --- readable_path: the read-root test shared with skill checks ----------------------------------
+
+
+def test_readable_path_inside_a_root(env: Env) -> None:
+    assert readable_path(env.song, [env.music]) == env.song.resolve()
+
+
+@pytest.mark.parametrize("path", ["", "song.wav", "~/song.wav"])
+def test_readable_path_none_for_relative_paths(env: Env, path: str) -> None:
+    assert readable_path(path, [env.music]) is None
+
+
+def test_readable_path_none_outside_and_for_escapes(env: Env) -> None:
+    (env.music / "out.txt").symlink_to(env.secret)
+    assert readable_path(env.secret, [env.music]) is None
+    assert readable_path(f"{env.music}/../../outside/secret.txt", [env.music]) is None
+    assert readable_path(env.music / "out.txt", [env.music]) is None

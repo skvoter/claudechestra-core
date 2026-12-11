@@ -29,6 +29,20 @@ def vault_overlaps(read_roots: Sequence[Path], vault: Path) -> list[Path]:
     ]
 
 
+def readable_path(path: str | Path, roots: Sequence[Path]) -> Path | None:
+    """The resolved path if it is absolute and inside one of ``roots``, else ``None``.
+
+    The same resolution and containment test as the jail's reads; never raises for a bad path.
+    """
+    try:
+        resolved = _resolve(path, "read")
+    except JailPolicyError:
+        return None
+    if any(_inside(resolved, Path(root).resolve()) for root in roots):
+        return resolved
+    return None
+
+
 class JailPolicyError(PermissionError):
     """A file operation broke a path-jail rule; the message names the rule."""
 

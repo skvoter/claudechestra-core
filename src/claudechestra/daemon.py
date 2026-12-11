@@ -194,6 +194,8 @@ def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
         config.planner_model,
         config.output_root,
         kb=MarkdownKnowledgeBase(config.vault),
+        skills=registry,
+        read_roots=config.allowed_inputs,
     )
 
     vault = config.vault
