@@ -27,8 +27,23 @@ IDENTIFIER = r"^[a-z][a-z0-9_]*$"
 ENTRY = r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*$"
 """An importable ``module.path:Attribute`` reference."""
 
+HOST = r"^[a-z0-9-]+(\.[a-z0-9-]+)+$"
+"""A lowercase DNS name with at least one dot: no wildcard, scheme, port or path."""
+
+TOOL = r"^[A-Za-z0-9][A-Za-z0-9._+-]*$"
+"""A system tool looked up on ``PATH``: a bare command name."""
+
+
+def _check_not_ip(value: str) -> str:
+    if all(part.isdigit() for part in value.split(".")):
+        raise ValueError(f"{value!r} is an IP address; declare host names")
+    return value
+
+
 Identifier = Annotated[str, Field(pattern=IDENTIFIER)]
 Entry = Annotated[str, Field(pattern=ENTRY)]
+Host = Annotated[str, Field(pattern=HOST), AfterValidator(_check_not_ip)]
+Tool = Annotated[str, Field(pattern=TOOL)]
 
 
 class ManifestError(ValueError):
@@ -78,6 +93,17 @@ class SkillEntry(_Model):
     name: Identifier
     entry: Entry
     risk: Risk
+    requires: list[Tool] = []
+    """System tools this skill alone needs; missing ones make only this skill unavailable."""
+    network: list[Host] = []
+    """Hosts the skill reaches (each covers its subdomains); shown in every plan step."""
+
+    @model_validator(mode="after")
+    def _no_duplicates(self) -> Self:
+        for field, values in (("requires", self.requires), ("network", self.network)):
+            if duplicates := sorted(v for v, c in Counter(values).items() if c > 1):
+                raise ValueError(f"duplicate {field} entries: {', '.join(duplicates)}")
+        return self
 
 
 class Provides(_Model):

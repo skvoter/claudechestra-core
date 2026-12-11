@@ -126,6 +126,8 @@ def run_records(section: str | None) -> dict[str, RunStatus]:
 
 def _render_step(n: int, step: Step) -> list[str]:
     lines = [f"### Step {n}: {_code(step.skill)}", f"- **Risk:** {step.risk}"]
+    if step.network:
+        lines.append(f"- **Network:** {', '.join(_visible(h) for h in step.network)}")
     if step.inputs:
         lines.append("- **Inputs:**")
         lines += [
@@ -179,5 +181,9 @@ def _longest_backtick_run(text: str) -> int:
 
 
 def _data_line(plan: Plan) -> str:
-    data = json.dumps(plan.model_dump(mode="json"), ensure_ascii=True, separators=(",", ":"))
+    dumped = plan.model_dump(mode="json")
+    for step in dumped["steps"]:
+        if not step["network"]:
+            del step["network"]  # as before task 044, so plans written then keep their hash
+    data = json.dumps(dumped, ensure_ascii=True, separators=(",", ":"))
     return _DATA_PREFIX + data.replace("--", "-\\u002d") + _DATA_SUFFIX

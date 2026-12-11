@@ -272,6 +272,10 @@ class SkillLookup(Protocol):
         """The settings of the module providing the skill; raises ``KeyError`` like ``get``."""
         ...
 
+    def network_for(self, skill_name: str) -> tuple[str, ...]:
+        """The hosts the skill declares in its manifest; raises ``KeyError`` like ``get``."""
+        ...
+
 
 class RunLog(Protocol):
     """The audit log of one run (``Agent/Logs/<run_id>.md``); written by the runner only."""
