@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.4 — 2026-12-11
+
+Backward-compatible: modules pinned to `>=0.1,<0.2` keep loading. Install from the git tag `v0.1.4`.
+
+### Planning
+
+- A step that a skill knows will fail is refused while planning, not when it runs: Claude gets the skill's reason and one more try, and if the plan is still refused the task shows that reason (for example "no profile 'warm'; profiles: bright, default"). The same check runs again just before the run, so a file deleted after you approved still fails the run before anything is created.
+
+### Modules
+
+- A skill can need a system tool of its own. If that tool is missing, only that skill is unavailable: the rest of the module keeps working, the planner doesn't offer the skill, and `claudechestra doctor` warns, e.g. `skill audio_mastering.download_track unavailable: missing system tool yt-dlp`. A tool in the module's `[requirements]` still disables the whole module.
+- A skill that reaches the network declares its hosts. Each plan step for it shows them (`- **Network:** youtube.com, youtu.be`), so you approve them with the plan, and editing them stops the plan from running. The runner refuses a step whose hosts differ from what the skill declares, and the run log records them. `doctor` and `module list` (and `--json`) list each network skill with its hosts, and each unavailable skill with the missing tool.
+- The hosts are declared and approved, not enforced: core can't block a tool's connections yet. It still refuses `curl`, `wget`, `ssh`, `scp` and remote `rsync` by name.
+- A step for a skill that isn't available is refused with `unknown, disabled or unavailable skill` (was `unknown or disabled skill`).
+
+### For module authors
+
+- Optional `check(inputs, ctx)` on a skill (`claudechestra.CheckedSkill`): raise `ValueError` with a message for Claude and the owner to refuse the step. `ctx` (`claudechestra.CheckContext`) has the module's `settings`, a read-only `kb` and `exists(path)`, which is true only for an existing file or folder inside `allowed_inputs`. Paths must be absolute: `~` is not expanded, so normalise it in the input model. No file contents, commands or writes; keep it quick. Don't repeat the check in `run`.
+- New optional `[[skills]]` keys: `requires = ["yt-dlp"]` (tools only this skill needs) and `network = ["youtube.com", ...]` (lowercase host names, each covering its subdomains; no wildcards, IP addresses, ports or duplicates).
+- A module that uses `check` or these keys should require `core = ">=0.1.4,<0.2"`. An older core rejects the new keys (the module is reported invalid), but it would silently skip `check`.
+
+### Upgrading
+
+- No config changes are needed.
+- Plans written by 0.1.3 and still waiting for approval keep their hash and run as before.
+
 ## 0.1.3 — 2026-12-11
 
 Backward-compatible: modules pinned to `>=0.1,<0.2` keep loading. Install from the git tag `v0.1.3`.
