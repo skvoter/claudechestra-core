@@ -25,6 +25,7 @@ from claudechestra.models import (
 )
 from claudechestra.modules.loader import LoadReport, ModuleReport
 from claudechestra.modules.registry import SkillRegistry
+from claudechestra.process import CommandOutput
 from claudechestra.vault.kb import KBPathError
 from claudechestra.vault.note import (
     SectionName,
@@ -510,3 +511,23 @@ class FakeKnowledgeReader:
             return self.notes[path]
         except KeyError:
             raise FileNotFoundError(path) from None
+
+    def list_notes(self, scope: str | None = None) -> list[NoteRef]:
+        self.calls.append(("list_notes", scope))
+        return [
+            NoteRef(path=p, title=p.rsplit("/", 1)[-1].removesuffix(".md"))
+            for p in sorted(self.notes)
+            if scope is None or p.startswith(f"{scope}/")
+        ]
+
+
+class FakeCommandRunner:
+    """`CommandRunner` that records each argv and answers from a script, in order."""
+
+    def __init__(self, *outputs: CommandOutput) -> None:
+        self.calls: list[list[str]] = []
+        self._outputs = list(outputs)
+
+    def run(self, argv: Sequence[str]) -> CommandOutput:
+        self.calls.append(list(argv))
+        return self._outputs.pop(0)

@@ -31,8 +31,11 @@ def test_builtin_module_loads_enabled(tmp_path: Path) -> None:
         "notes.write_note",
         "notes.find_notes",
         "notes.edit_note",
+        "notes.list_tags",
+        "notes.find_untagged",
+        "notes.rename_tag",
     ]
-    assert module.version == "0.3.0"
+    assert module.version == "0.5.0"
 
 
 def test_builtin_module_is_opt_in(tmp_path: Path) -> None:

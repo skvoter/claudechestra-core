@@ -145,6 +145,7 @@ class EventKind(StrEnum):
     SYNC_CONFLICT = "sync_conflict"
     SYNC_ERROR = "sync_error"
     MODULE_DISABLED = "module_disabled"
+    MODULE_SEEDED = "module_seeded"
     PAUSED = "paused"
     RESUMED = "resumed"
     TASK_HELD = "task_held"

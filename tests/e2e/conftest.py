@@ -59,7 +59,9 @@ class Lifecycle:
 
 def make_plan(output_root: Path) -> Callable[[Task, str], Plan]:
     """Plans by title: "Wipe" -> one destructive step; "Note" -> write a KB note;
-    "Edit" -> edit KB/notes/Shopping.md; anything else -> echo, then a command."""
+    "Folder note" -> write a KB note into KB/notes/music projects/; "Edit" -> edit
+    KB/notes/Shopping.md; "Retag" -> rename tag ideas to idea in KB/notes/A.md and
+    KB/notes/B.md; anything else -> echo, then a command."""
 
     def plan(task: Task, run_id: str) -> Plan:
         if task.title == "Wipe":
@@ -76,6 +78,21 @@ def make_plan(output_root: Path) -> Callable[[Task, str], Plan]:
                 )
             ]
             return Plan(steps=steps, summary="Write a note.", run_id=run_id)
+        if task.title == "Folder note":
+            steps = [
+                Step(
+                    skill="notes.write_note",
+                    inputs={
+                        "title": "Folder check",
+                        "body": "In a folder.",
+                        "folder": "music projects",
+                    },
+                    outputs=["KB/notes/music projects/Folder check.md"],
+                    commands=[],
+                    risk="write",
+                )
+            ]
+            return Plan(steps=steps, summary="Write a note in a folder.", run_id=run_id)
         if task.title == "Edit":
             edits = [
                 {"op": "replace", "old_text": "- milk", "new_text": "- oat milk"},
@@ -91,6 +108,17 @@ def make_plan(output_root: Path) -> Callable[[Task, str], Plan]:
                 )
             ]
             return Plan(steps=steps, summary="Edit the shopping note.", run_id=run_id)
+        if task.title == "Retag":
+            steps = [
+                Step(
+                    skill="notes.rename_tag",
+                    inputs={"old": "ideas", "new": "idea", "paths": ["notes/A.md", "notes/B.md"]},
+                    outputs=["KB/notes/A.md", "KB/notes/B.md"],
+                    commands=[],
+                    risk="write",
+                )
+            ]
+            return Plan(steps=steps, summary="Rename tag ideas to idea.", run_id=run_id)
         steps = [
             Step(
                 skill="fake.echo",

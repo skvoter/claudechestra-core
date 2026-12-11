@@ -1,9 +1,14 @@
 """The ``notes`` skills.
 
-- ``notes.write_note``: create a new note at ``KB/notes/<title>.md``, never overwrite one.
-  Optional tags go into a YAML ``tags:`` list in the note's frontmatter.
+- ``notes.write_note``: create a new note at ``KB/notes/<title>.md``, or in a subfolder the
+  task asks for (created if missing); never overwrite one. Optional tags go into a YAML
+  ``tags:`` list in the note's frontmatter.
 - ``notes.find_notes``: list KB notes by words and/or tags; writes nothing.
 - ``notes.edit_note``: exact edits to one existing note under ``KB/notes/``; all or nothing.
+- ``notes.list_tags``: count the tags used in a KB folder; writes nothing.
+- ``notes.find_untagged``: list the notes of a KB folder that have no tags; writes nothing.
+- ``notes.rename_tag``: rename a frontmatter tag in the listed notes under ``KB/notes/``;
+  all or nothing.
 """
 
 import re
@@ -14,20 +19,25 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from claudechestra.interfaces import SkillContext
 from claudechestra.models import NoteRef, Risk, SkillResult, StepPreview
-from claudechestra.notes.frontmatter import retag
-from claudechestra.tags import normalize_tags
+from claudechestra.notes.frontmatter import rename_tag, retag
+from claudechestra.tags import normalize_tag, normalize_tags, note_tags
 
 FOLDER = "notes"
 FORBIDDEN = re.compile(r'[/\\:*?"<>|#^\[\]\x00-\x08\x0b-\x1f\x7f]')
 """Removed from titles: path and Obsidian link characters, and control characters
 other than tab, newline and carriage return, which collapse to spaces instead."""
 MAX_TAGS = 10
+MAX_FOLDER_DEPTH = 3
+
+
+def clean_name(text: str) -> str:
+    """A file or folder name: unsafe characters removed, whitespace collapsed, no leading dot."""
+    return " ".join(FORBIDDEN.sub("", text).split()).lstrip(".")
 
 
 def note_filename(title: str) -> str:
-    """The note's file name: unsafe characters removed, whitespace collapsed, ``.md`` added."""
-    name = " ".join(FORBIDDEN.sub("", title).split()).lstrip(".")
-    return f"{name}.md"
+    """The note's file name: the cleaned title with ``.md`` added."""
+    return f"{clean_name(title)}.md"
 
 
 class WriteNoteInputs(BaseModel):
@@ -54,6 +64,16 @@ class WriteNoteInputs(BaseModel):
             "(for nesting, e.g. project/claudechestra); no spaces."
         ),
     )
+    folder: str = Field(
+        default="",
+        description=(
+            "Subfolder of KB/notes/ to put the note in, e.g. 'music projects' or "
+            f"'projects/claudechestra' (at most {MAX_FOLDER_DEPTH} levels); created if "
+            "missing. Set it only when the task explicitly asks for a folder; otherwise "
+            "leave it empty and the note goes to KB/notes/. To use an existing folder, "
+            "copy its name exactly from a kb_search path."
+        ),
+    )
 
     @field_validator("title")
     @classmethod
@@ -67,6 +87,27 @@ class WriteNoteInputs(BaseModel):
     def _normalize_tags(cls, tags: list[str]) -> list[str]:
         return normalize_tags(tags)
 
+    @field_validator("folder")
+    @classmethod
+    def _clean_folder(cls, folder: str) -> str:
+        return clean_folder(folder)
+
+
+def clean_folder(folder: str) -> str:
+    """``folder`` with each ``/``-separated part cleaned like a title; ValueError if unusable."""
+    raw = [part for part in folder.split("/") if part]
+    parts = [clean_name(part) for part in raw]
+    if any(not part for part in parts):
+        raise ValueError(f"folder has a part with no characters usable in a name: {folder!r}")
+    if len(parts) > MAX_FOLDER_DEPTH:
+        raise ValueError(f"folder is more than {MAX_FOLDER_DEPTH} levels deep: {folder!r}")
+    if parts and parts[0].lower() in {"kb", FOLDER}:
+        raise ValueError(
+            f"folder is relative to KB/{FOLDER}/: give 'music projects', not "
+            f"'{FOLDER}/music projects'; got {folder!r}"
+        )
+    return "/".join(parts)
+
 
 def render_frontmatter(tags: list[str]) -> str:
     """A YAML frontmatter block holding ``tags``; tags are already restricted to safe characters."""
@@ -79,16 +120,38 @@ def _has_frontmatter(body: str) -> bool:
 
 
 def _kb_path(inputs: WriteNoteInputs) -> str:
-    return f"{FOLDER}/{note_filename(inputs.title)}"
+    return "/".join(p for p in (FOLDER, inputs.folder, note_filename(inputs.title)) if p)
+
+
+def _existing_folders(ctx: SkillContext) -> set[str]:
+    """KB-relative folders under ``KB/notes/`` that hold at least one note, at any depth."""
+    return {
+        str(parent)
+        for ref in ctx.kb.list_notes(FOLDER)
+        for parent in PurePosixPath(ref.path).parents
+        if len(parent.parts) > 1
+    }
+
+
+def _check_folder_case(folder: str, existing: set[str]) -> None:
+    """Fail when a level of ``folder`` exists only under another capitalisation."""
+    by_lower = {path.lower(): path for path in existing}
+    parts = PurePosixPath(FOLDER, folder).parts
+    for depth in range(2, len(parts) + 1):
+        level = "/".join(parts[:depth])
+        found = by_lower.get(level.lower())
+        if found is not None and found != level:
+            raise ValueError(f"folder exists as 'KB/{found}/'; nothing written")
 
 
 class WriteNote:
     name = "notes.write_note"
     description = (
-        "Create a new markdown note in the knowledge base at KB/notes/<title>.md with the "
+        "Create a new markdown note in the knowledge base at KB/notes/<title>.md, or in a "
+        "subfolder of KB/notes/ when the task asks for one (created if missing), with the "
         "given body and optional tags (written as frontmatter). Fails if a note with that "
-        "title already exists: it never overwrites or edits a note, writes nowhere else "
-        "and runs no commands."
+        "title already exists there: it never overwrites or edits a note, writes nowhere "
+        "else and runs no commands."
     )
     risk: Risk = "write"
     inputs: type[BaseModel] = WriteNoteInputs
@@ -100,6 +163,12 @@ class WriteNote:
     def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
         assert isinstance(inputs, WriteNoteInputs)
         path = _kb_path(inputs)
+        new_folder = ""
+        if inputs.folder:
+            existing = _existing_folders(ctx)
+            _check_folder_case(inputs.folder, existing)
+            if f"{FOLDER}/{inputs.folder}" not in existing:
+                new_folder = f" (new folder KB/{FOLDER}/{inputs.folder}/)"
         try:
             ctx.kb.read(path)
         except FileNotFoundError:
@@ -112,7 +181,7 @@ class WriteNote:
                 raise ValueError("body has frontmatter; pass tags in `tags`")
             content = render_frontmatter(inputs.tags) + "\n" + content
         ctx.kb.write(path, content)
-        return SkillResult(outputs=[f"KB/{path}"], message=f"Wrote KB/{path}")
+        return SkillResult(outputs=[f"KB/{path}"], message=f"Wrote KB/{path}{new_folder}")
 
 
 # --- notes.find_notes ---------------------------------------------------------------------------
@@ -249,18 +318,18 @@ class EditNoteInputs(BaseModel):
     @field_validator("path")
     @classmethod
     def _under_notes(cls, path: str) -> str:
-        parts = PurePosixPath(path).parts
-        if (
-            len(parts) < 2
-            or parts[0] != FOLDER
-            or ".." in parts
-            or PurePosixPath(path).suffix != ".md"
-        ):
-            raise ValueError(
-                f"only notes under KB/{FOLDER}/ can be edited: give a path like "
-                f"'{FOLDER}/<name>.md', got {path!r}"
-            )
-        return path
+        return _check_note_path(path)
+
+
+def _check_note_path(path: str) -> str:
+    """``path`` if it names a note under ``KB/notes/`` (relative to ``KB/``); else ValueError."""
+    parts = PurePosixPath(path).parts
+    if len(parts) < 2 or parts[0] != FOLDER or ".." in parts or PurePosixPath(path).suffix != ".md":
+        raise ValueError(
+            f"only notes under KB/{FOLDER}/ can be edited: give a path like "
+            f"'{FOLDER}/<name>.md', got {path!r}"
+        )
+    return path
 
 
 def apply_edit(text: str, edit: Edit) -> str:
@@ -314,3 +383,165 @@ class EditNote:
             ctx.kb.write(inputs.path, text)
         changed = "Edited" if text != original else "No change to"
         return SkillResult(outputs=[f"KB/{inputs.path}"], message=f"{changed} KB/{inputs.path}")
+
+
+# --- tag management: notes.list_tags, notes.find_untagged, notes.rename_tag ---------------------
+
+MAX_RENAME_PATHS = 50
+SCOPE_DESCRIPTION = (
+    "The KB folder to look in: 'notes' (the default) for KB/notes/, another folder such as "
+    "'personal', or null for all of KB/."
+)
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _where(scope: str | None) -> str:
+    return "KB/" if scope is None else f"KB/{scope}/"
+
+
+class ListTagsInputs(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: str | None = Field(default=FOLDER, description=SCOPE_DESCRIPTION)
+
+
+class ListTags:
+    name = "notes.list_tags"
+    description = (
+        "Count the tags used in the knowledge base: every tag (frontmatter and inline #tags) "
+        "with the number of notes that have it, most used first. Nested tags such as "
+        "project/x are counted on their own. The list goes to the run log. Read-only."
+    )
+    risk: Risk = "read"
+    inputs: type[BaseModel] = ListTagsInputs
+
+    def preview(self, inputs: BaseModel, output_dir: Path) -> StepPreview:
+        return StepPreview(outputs=[], commands=[])
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        assert isinstance(inputs, ListTagsInputs)
+        counts: dict[str, int] = {}
+        for ref in ctx.kb.list_notes(inputs.scope):
+            for tag in ref.tags:
+                counts[tag] = counts.get(tag, 0) + 1
+        if not counts:
+            return SkillResult(outputs=[], message="No tags found.")
+        ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        lines = [f"- {tag} — {_plural(n, 'note')}" for tag, n in ranked]
+        header = f"{_plural(len(ranked), 'tag')} in {_where(inputs.scope)}:"
+        return SkillResult(outputs=[], message="\n".join([header, *lines]))
+
+
+class FindUntaggedInputs(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: str | None = Field(default=FOLDER, description=SCOPE_DESCRIPTION)
+
+
+class FindUntagged:
+    name = "notes.find_untagged"
+    description = (
+        "List the knowledge-base notes that have no tags at all (neither frontmatter tags nor "
+        "inline #tags). The list goes to the run log. Read-only."
+    )
+    risk: Risk = "read"
+    inputs: type[BaseModel] = FindUntaggedInputs
+
+    def preview(self, inputs: BaseModel, output_dir: Path) -> StepPreview:
+        return StepPreview(outputs=[], commands=[])
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        assert isinstance(inputs, FindUntaggedInputs)
+        untagged = [ref for ref in ctx.kb.list_notes(inputs.scope) if not ref.tags]
+        if not untagged:
+            return SkillResult(outputs=[], message="Every note has tags.")
+        header = f"{_plural(len(untagged), 'untagged note')} in {_where(inputs.scope)}:"
+        lines = [f"- KB/{ref.path} — {ref.title}" for ref in untagged]
+        return SkillResult(outputs=[], message="\n".join([header, *lines]))
+
+
+class RenameTagInputs(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    old: str = Field(description="The tag to rename, without '#', e.g. 'ideas'.")
+    new: str = Field(
+        description="The new tag, without '#'. If a note already has it, the two are merged."
+    )
+    paths: list[str] = Field(
+        min_length=1,
+        max_length=MAX_RENAME_PATHS,
+        description=(
+            "Every note to change, relative to KB/, exactly as kb_search (with tags=[old]) "
+            "returned them, e.g. 'notes/Todo.md'. Only notes under KB/notes/; each must have "
+            "the old tag in its frontmatter."
+        ),
+    )
+
+    @field_validator("old", "new")
+    @classmethod
+    def _normalize(cls, raw: str) -> str:
+        tag = normalize_tag(raw)
+        if tag is None:
+            raise ValueError("tag is empty")
+        return tag
+
+    @field_validator("paths")
+    @classmethod
+    def _notes_once(cls, paths: list[str]) -> list[str]:
+        return list(dict.fromkeys(_check_note_path(p) for p in paths))
+
+    @model_validator(mode="after")
+    def _different(self) -> Self:
+        if self.old == self.new:
+            raise ValueError(f"old and new are the same tag: {self.old!r}")
+        return self
+
+
+class RenameTag:
+    name = "notes.rename_tag"
+    description = (
+        "Rename a tag in the frontmatter of the listed notes under KB/notes/ (or merge it into "
+        "an existing tag). Find the notes first with kb_search tags=[old] and pass every "
+        "path exactly. Only the exact tag changes: nested tags (old/x) and inline #tags in "
+        "the text stay as they are, and the rest of each note is unchanged. If any listed "
+        "note is missing or no longer has the tag, nothing is changed. Notes still carrying "
+        "the old tag afterwards are named in the run log."
+    )
+    risk: Risk = "write"
+    inputs: type[BaseModel] = RenameTagInputs
+
+    def preview(self, inputs: BaseModel, output_dir: Path) -> StepPreview:
+        assert isinstance(inputs, RenameTagInputs)
+        return StepPreview(outputs=[f"KB/{p}" for p in inputs.paths], commands=[])
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        assert isinstance(inputs, RenameTagInputs)
+        renamed: dict[str, str] = {}
+        for path in inputs.paths:
+            try:
+                renamed[path] = rename_tag(ctx.kb.read(path), inputs.old, inputs.new)
+            except FileNotFoundError:
+                raise FileNotFoundError(f"note not found: KB/{path}; no note changed") from None
+            except ValueError as e:
+                raise ValueError(f"KB/{path}: {e}; no note changed") from e
+        for path, text in renamed.items():
+            ctx.kb.write(path, text)
+        outputs = [f"KB/{p}" for p in renamed]
+        lines = [
+            f"Renamed tag {inputs.old!r} to {inputs.new!r} in {_plural(len(outputs), 'note')}:",
+            *(f"- {o}" for o in outputs),
+        ]
+        inline = [f"KB/{p}" for p, text in renamed.items() if inputs.old in note_tags(text)]
+        if inline:
+            lines.append(f"Inline #{inputs.old} left in the text of: {', '.join(inline)}")
+        left_out = [
+            f"KB/{ref.path}"
+            for ref in ctx.kb.list_notes(FOLDER)
+            if ref.path not in renamed and inputs.old in ref.tags
+        ]
+        if left_out:
+            lines.append(f"Not in this step, still tagged {inputs.old}: {', '.join(left_out)}")
+        return SkillResult(outputs=outputs, message="\n".join(lines))

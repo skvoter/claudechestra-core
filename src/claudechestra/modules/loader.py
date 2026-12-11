@@ -48,6 +48,8 @@ class ModuleReport:
     """Validated skills; empty when ``invalid``."""
     settings: BaseModel | None = None
     """Validated settings; ``None`` when ``invalid``."""
+    package: str | None = None
+    """The module's package (``ModuleRef.package``, holds ``kb_seed/``); ``None`` if invalid."""
 
 
 @dataclass(frozen=True)
@@ -139,7 +141,9 @@ def _load_one(
     if info.id not in config.enabled_modules:
         reasons.append("not listed in enabled_modules")
     state: ModuleState = "disabled" if reasons else "enabled"
-    return ModuleReport(info.id, info.version, state, tuple(reasons), tuple(skills), settings)
+    return ModuleReport(
+        info.id, info.version, state, tuple(reasons), tuple(skills), settings, ref.package
+    )
 
 
 def _identity_problems(

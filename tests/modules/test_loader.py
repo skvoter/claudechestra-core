@@ -68,6 +68,14 @@ def test_fake_module_loads_enabled(tmp_path: Path) -> None:
     assert [s.name for s in m.skills] == ["fake.echo"]
     assert [s.name for s in SkillRegistry(report).enabled_skills()] == ["fake.echo"]
     assert report.problems == ()
+    assert m.package == "tests.fake_module"
+
+
+def test_disabled_module_keeps_package_invalid_has_none(
+    tmp_path: Path, make_module: ModuleFactory
+) -> None:
+    assert only(load(tmp_path, FAKE)).package == "tests.fake_module"
+    assert only(load(tmp_path, make_module(skill_name="echo"))).package is None
 
 
 def test_ops_fake_module_loads_enabled(tmp_path: Path) -> None:

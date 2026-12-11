@@ -4,13 +4,14 @@ The public core of Claudechestra: a Python library plus a daemon and CLI that ru
 plan → approve → execute loop over markdown task notes. You write a task as a note, the core
 proposes a plan, you approve it, and the core runs the approved steps through installed modules
 with safety limits it enforces itself. The CLI has `claudechestra run` (the daemon),
-`claudechestra doctor` and `claudechestra --version`.
+`claudechestra doctor`, `claudechestra module add`/`list`, `claudechestra service install`/`uninstall`
+and `claudechestra --version`.
 
-**Status: 0.1.2** (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
+**Status: 0.1.3** (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
 from a git tag:
 
 ```sh
-uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.2"
+uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.3"
 ```
 
 The design specs are not in this repository; for now they live in the owner's workspace.
@@ -83,7 +84,16 @@ crash left in the vault, then pulls, plans, runs approved tasks, commits and pus
 - A task left `running` by a crash is marked `failed` ("Run interrupted") on the next start;
   it is never re-run on its own.
 
-To run it in the background at login, install the launchd user agent: see
+To run it in the background at login, install it as a launchd user agent:
+
+```sh
+uv run claudechestra service install    # --config PATH for another config; --print to look first
+uv run claudechestra service uninstall
+```
+
+`service install` runs `doctor` first and refuses on a failure (`--force` skips that). The
+agent runs this environment's Python with your config. Restart it after an upgrade with
+`launchctl kickstart -k gui/$(id -u)/com.claudechestra.core`. More (status, logs, pausing):
 [deploy/README.md](deploy/README.md).
 
 ## Development

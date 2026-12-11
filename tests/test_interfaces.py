@@ -117,6 +117,9 @@ class EmptyKnowledgeBase:
     def read(self, path: str) -> str:
         raise FileNotFoundError(path)
 
+    def list_notes(self, scope: str | None = None) -> list[NoteRef]:
+        return []
+
     def write(self, path: str, text: str) -> None:
         raise NotImplementedError
 
