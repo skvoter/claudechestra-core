@@ -7,11 +7,11 @@ with safety limits it enforces itself. The CLI has `claudechestra run` (the daem
 `claudechestra doctor`, `claudechestra module add`/`list`, `claudechestra service install`/`uninstall`
 and `claudechestra --version`.
 
-**Status: 0.1.3** (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
+**Status: 0.1.4** (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
 from a git tag:
 
 ```sh
-uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.3"
+uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.4"
 ```
 
 The design specs are not in this repository; for now they live in the owner's workspace.
