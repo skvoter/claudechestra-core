@@ -4,13 +4,14 @@ The public core of Claudechestra: a Python library plus a daemon and CLI that ru
 plan → approve → execute loop over markdown task notes. You write a task as a note, the core
 proposes a plan, you approve it, and the core runs the approved steps through installed modules
 with safety limits it enforces itself. The CLI has `claudechestra run` (the daemon),
-`claudechestra doctor` and `claudechestra --version`.
+`claudechestra doctor`, `claudechestra module add`/`list`, `claudechestra service install`/`uninstall`
+and `claudechestra --version`.
 
-**Status: 0.1.2** (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
+**Status: 0.1.3** (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
 from a git tag:
 
 ```sh
-uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.2"
+uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.3"
 ```
 
 The design specs are not in this repository; for now they live in the owner's workspace.
