@@ -75,6 +75,8 @@ class Step(_Model):
     outputs: list[str]
     commands: list[str]
     risk: Risk
+    network: list[str] = []
+    """Hosts the skill declares (task 044); approved with the plan, compared by the runner."""
 
 
 class Plan(_Model):
@@ -193,6 +195,10 @@ class ModuleStatus(_Model):
     state: str
     """Loader state: ``enabled``, ``disabled`` or ``invalid``."""
     problems: list[str] = []
+    unavailable: dict[str, str] = {}
+    """Skill name -> why it is unavailable (a missing system tool of its own)."""
+    network: dict[str, list[str]] = {}
+    """Skill name -> the hosts it declares."""
 
 
 class DaemonStatus(_Model):

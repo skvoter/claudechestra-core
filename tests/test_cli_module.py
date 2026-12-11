@@ -2,6 +2,7 @@
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ from claudechestra.cli import ModuleDeps, app
 from claudechestra.process import CommandOutput
 from tests.fakes import FakeCommandRunner
 from tests.modules.test_loader import FAKE, OPS
-from tests.rundeps import make_deps, write_config
+from tests.rundeps import NET, make_deps, write_config
 
 runner = CliRunner()
 PYTHON = "/venv/bin/python"
@@ -64,7 +65,16 @@ def test_list_json(tmp_path: Path) -> None:
     result = runner.invoke(app, ["module", "list", "--json"], obj=module_deps(tmp_path))
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == {
-        "modules": [{"id": "fake", "version": "0.3.0", "state": "enabled", "problems": []}],
+        "modules": [
+            {
+                "id": "fake",
+                "version": "0.3.0",
+                "state": "enabled",
+                "problems": [],
+                "unavailable": {},
+                "network": {},
+            }
+        ],
         "problems": [],
     }
 
@@ -194,3 +204,32 @@ def test_add_disabled_for_a_missing_tool_hints_the_tool_not_enabling(tmp_path: P
     assert result.exit_code == 0, result.output
     assert f"Installed audio 0.1.0 (disabled: {problem})" in result.output
     assert "enabled_modules" not in result.output
+
+
+# --- per-skill requirements and network (task 044) ----------------------------------------------
+
+
+def net_deps(tmp_path: Path) -> ModuleDeps:
+    deps = module_deps(tmp_path, enabled='["net"]')
+    return replace(deps, run_deps=make_deps(tmp_path, entry_points=[NET]))
+
+
+def test_list_text_names_unavailable_and_network_skills(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["module", "list"], obj=net_deps(tmp_path))
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [
+        "net 0.2.0 enabled",
+        "  skill net.fetch unavailable: missing system tool net-tool",
+        "  skill net.peek network: example.com",
+        "  skill net.fetch network: youtube.com, googlevideo.com",
+    ]
+
+
+def test_list_json_carries_unavailable_and_network(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["module", "list", "--json"], obj=net_deps(tmp_path))
+    (module,) = json.loads(result.output)["modules"]
+    assert module["unavailable"] == {"net.fetch": "missing system tool net-tool"}
+    assert module["network"] == {
+        "net.peek": ["example.com"],
+        "net.fetch": ["youtube.com", "googlevideo.com"],
+    }

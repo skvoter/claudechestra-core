@@ -31,6 +31,19 @@ class Inputs(BaseModel):
     text: str
 
 
+class Download:
+    name = "mod.download"
+    description = "Download."
+    risk = "read"
+    inputs = Inputs
+
+    def preview(self, inputs, output_dir):
+        return StepPreview(outputs=[], commands=[])
+
+    def run(self, ctx, inputs):
+        return SkillResult(outputs=[], message="")
+
+
 class Echo:
     name = {skill_name!r}
     description = "Echo."
@@ -53,7 +66,9 @@ def manifest(
     risk: str = "write",
     system: Sequence[str] = (),
     settings: str = "",
+    extra: str = "",
 ) -> str:
+    """A manifest with one ``echo`` skill; ``extra`` is appended (e.g. more ``[[skills]]``)."""
     return textwrap.dedent(f"""\
         [module]
         id = "{module_id}"
@@ -72,7 +87,7 @@ def manifest(
         name = "echo"
         entry = "{pkg}.skills:Echo"
         risk = "{risk}"
-        """)
+        """) + textwrap.dedent(extra.format(pkg=pkg))
 
 
 class ModuleFactory:
@@ -90,6 +105,7 @@ class ModuleFactory:
         risk: str = "write",
         system: Sequence[str] = (),
         settings: str = "",
+        extra: str = "",
         skill_name: str | None = None,
         skill_risk: str | None = None,
         inputs: str = "Inputs",
@@ -112,7 +128,7 @@ class ModuleFactory:
             )
         if write_manifest:
             text = manifest_text or manifest(
-                module_id, pkg, core=core, risk=risk, system=system, settings=settings
+                module_id, pkg, core=core, risk=risk, system=system, settings=settings, extra=extra
             )
             (pkg_dir / "claudechestra.toml").write_text(text)
         return EntryPoint(name=ep_name or module_id, value=f"{pkg}:module", group=ENTRY_POINT_GROUP)

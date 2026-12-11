@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from claudechestra.interfaces import RunContext, Skill, SkillContext
+from claudechestra.interfaces import CheckContext, RunContext, Skill, SkillContext
 from claudechestra.models import (
     CommandRecord,
     Event,
@@ -187,6 +187,8 @@ class FakeRunner:
 
 class FakeModuleSettings(BaseModel):
     greeting: str = "hi"
+    allowed: str = "/"
+    """Folder ``CheckedPathSkill`` accepts paths under."""
 
 
 class NameTextInputs(BaseModel):
@@ -339,6 +341,60 @@ class CommandSkill(_FakeSkillBase):
         return SkillResult(outputs=[], message=f"exit {result.exit_code}")
 
 
+class CheckedInputs(BaseModel):
+    path: str
+    profile: str = "default"
+
+
+class CheckedPathSkill(_FakeSkillBase):
+    """A ``CheckedSkill``: refuses a path outside ``settings.allowed``, a missing path and a
+    profile with no note under ``KB/fake/profiles/``."""
+
+    name = "fake.checked"
+    inputs: type[BaseModel] = CheckedInputs
+
+    def check(self, inputs: BaseModel, ctx: CheckContext) -> None:
+        assert isinstance(inputs, CheckedInputs)
+        allowed = getattr(ctx.settings, "allowed", None)
+        if allowed is None or not Path(inputs.path).is_relative_to(allowed):
+            raise ValueError(f"{inputs.path} is not under {allowed}")
+        if not ctx.exists(inputs.path):
+            raise ValueError(f"{inputs.path} does not exist")
+        try:
+            ctx.kb.read(f"fake/profiles/{inputs.profile}.md")
+        except FileNotFoundError:
+            known = ", ".join(n.title for n in ctx.kb.list_notes("fake/profiles")) or "none"
+            raise ValueError(f"no profile {inputs.profile!r}; profiles: {known}") from None
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        assert isinstance(inputs, CheckedInputs)
+        return SkillResult(outputs=[], message=f"checked {inputs.path}")
+
+
+class BrokenCheckSkill(_FakeSkillBase):
+    """A ``CheckedSkill`` whose ``check`` crashes."""
+
+    name = "fake.broken_check"
+
+    def check(self, inputs: BaseModel, ctx: CheckContext) -> None:
+        raise RuntimeError("check exploded")
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        return SkillResult(outputs=[], message="ran")
+
+
+class FetchSkill(_FakeSkillBase):
+    """A skill whose module declares network hosts for it (``FETCH_HOSTS``); fetches nothing."""
+
+    name = "fake.fetch"
+
+    def run(self, ctx: SkillContext, inputs: BaseModel) -> SkillResult:
+        return SkillResult(outputs=[], message="fetched")
+
+
+FETCH_HOSTS = ("example.com", "cdn.example.net")
+
+
 FAKE_RUNNER_SKILLS: tuple[Skill, ...] = (
     WriteFileSkill(),
     FailSkill(),
@@ -350,6 +406,9 @@ FAKE_RUNNER_SKILLS: tuple[Skill, ...] = (
     DestructiveSkill(),
     LogSkill(),
     CommandSkill(),
+    CheckedPathSkill(),
+    BrokenCheckSkill(),
+    FetchSkill(),
 )
 
 
@@ -359,7 +418,13 @@ def fake_skill_registry() -> SkillRegistry:
         LoadReport(
             modules=(
                 ModuleReport(
-                    "fake", "0.1.0", "enabled", (), FAKE_RUNNER_SKILLS, FakeModuleSettings()
+                    "fake",
+                    "0.1.0",
+                    "enabled",
+                    (),
+                    FAKE_RUNNER_SKILLS,
+                    FakeModuleSettings(),
+                    network={"fake.fetch": FETCH_HOSTS},
                 ),
                 ModuleReport(
                     "off", "0.1.0", "disabled", (), (OffModuleSkill(),), FakeModuleSettings()
@@ -369,7 +434,9 @@ def fake_skill_registry() -> SkillRegistry:
     )
 
 
-def fake_step(skill: Skill, risk: Risk | None = None, **inputs: object) -> Step:
+def fake_step(
+    skill: Skill, risk: Risk | None = None, network: Sequence[str] = (), **inputs: object
+) -> Step:
     """A plan step for ``skill``, copying its risk unless ``risk`` is given."""
     return Step(
         skill=skill.name,
@@ -377,6 +444,7 @@ def fake_step(skill: Skill, risk: Risk | None = None, **inputs: object) -> Step:
         outputs=[],
         commands=[],
         risk=skill.risk if risk is None else risk,
+        network=list(network),
     )
 
 
@@ -386,12 +454,14 @@ class FakeRunLog:
     def __init__(self, ctx: RunContext) -> None:
         self.path = f"Agent/Logs/{ctx.run_id}.md"
         self.entries: list[str] = []
+        self.steps: list[Step] = []
         self.result: RunResult | None = None
 
     def begin(self, plan: Plan, ctx: RunContext) -> None:
         self.entries.append(f"begin {ctx.run_id}")
 
     def step(self, index: int, step: Step) -> None:
+        self.steps.append(step)
         self.entries.append(f"step {index + 1} {step.skill}")
 
     def line(self, text: str) -> None:

@@ -19,7 +19,7 @@ from typing import Literal
 
 from claudechestra import __version__
 from claudechestra.config import ConfigError, CoreConfig, default_config_path, load_config
-from claudechestra.modules.loader import LoadReport, Which, discover, load_modules
+from claudechestra.modules.loader import LoadReport, ModuleReport, Which, discover, load_modules
 from claudechestra.poller import STOP_FILE
 from claudechestra.runner.jail import vault_overlaps
 from claudechestra.secrets import ANTHROPIC_API_KEY, KeyringSecretStore, SecretStore
@@ -260,12 +260,31 @@ def check_modules(report: LoadReport) -> list[CheckResult]:
                     name, "fail", f"{version} disabled: {problems}", hint if tools else None
                 )
             )
+        results += _skill_results(m)
     results.extend(
         CheckResult("modules", "fail", p, "claudechestra module add github:<owner>/<repo>")
         for p in report.problems
     )
     if not results:
         results.append(CheckResult("modules", "warn", "no modules installed"))
+    return results
+
+
+def _skill_results(m: ModuleReport) -> list[CheckResult]:
+    """A warning per unavailable skill; for an enabled module, the hosts its skills reach."""
+    results = [
+        CheckResult(
+            f"skill {u.name} unavailable", "warn", u.reason, f"brew install {' '.join(u.missing)}"
+        )
+        for u in m.unavailable
+    ]
+    if m.state == "enabled":
+        unavailable = {u.name for u in m.unavailable}
+        results += [
+            CheckResult(f"skill {name} network", "ok", ", ".join(hosts))
+            for name, hosts in m.network.items()
+            if name not in unavailable
+        ]
     return results
 
 

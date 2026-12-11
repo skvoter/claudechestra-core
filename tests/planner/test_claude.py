@@ -10,9 +10,12 @@ import anthropic
 import httpx2
 import pytest
 from anthropic.types.beta import BetaMessage
+from pydantic import BaseModel
 
 from claudechestra.interfaces import Skill
-from claudechestra.models import EventKind, Task, TaskStatus
+from claudechestra.models import EventKind, StepPreview, Task, TaskStatus
+from claudechestra.modules.loader import LoadReport, ModuleReport
+from claudechestra.modules.registry import SkillRegistry
 from claudechestra.orchestrator import Orchestrator
 from claudechestra.plan_render import render_plan
 from claudechestra.planner import ClaudePlanner, PlanningError, make_claude_planner
@@ -20,12 +23,17 @@ from claudechestra.planner.claude import LOOKUP_GRACE, MAX_KB_CALLS, AnthropicMe
 from claudechestra.secrets import ANTHROPIC_API_KEY
 from tests.fake_module.skills import Echo
 from tests.fakes import (
+    FETCH_HOSTS,
+    BrokenCheckSkill,
+    CheckedPathSkill,
     FakeKnowledgeReader,
     FakeMessagesClient,
+    FakeModuleSettings,
     FakeNotifier,
     FakeRunner,
     FakeSecretStore,
     FakeTaskStore,
+    FetchSkill,
 )
 from tests.planner.skills import BrokenPreview, Named, Wipe
 
@@ -519,3 +527,189 @@ def test_make_claude_planner_passes_the_reader() -> None:
 
     assert make_claude_planner(secrets, MODEL, OUTPUT_ROOT, kb=reader).kb is reader
     assert make_claude_planner(secrets, MODEL, OUTPUT_ROOT).kb is None
+
+
+# --- skill checks (task 043) --------------------------------------------------------------------
+
+
+class OtherChecked(CheckedPathSkill):
+    """The same check in another module, whose settings allow a different folder."""
+
+    name = "other.checked"
+
+
+@pytest.fixture
+def bounces(tmp_path: Path) -> Path:
+    root = tmp_path / "Bounces"
+    root.mkdir()
+    (root / "song.wav").write_bytes(b"RIFF")
+    return root
+
+
+def checked_planner(client: FakeMessagesClient, bounces: Path) -> ClaudePlanner:
+    registry = SkillRegistry(
+        LoadReport(
+            modules=(
+                ModuleReport(
+                    "fake",
+                    "0.1.0",
+                    "enabled",
+                    (),
+                    (CheckedPathSkill(), BrokenCheckSkill(), Echo()),
+                    FakeModuleSettings(allowed=str(bounces)),
+                ),
+                ModuleReport(
+                    "other",
+                    "0.1.0",
+                    "enabled",
+                    (),
+                    (OtherChecked(),),
+                    FakeModuleSettings(allowed="/elsewhere"),
+                ),
+            )
+        )
+    )
+    kb = FakeKnowledgeReader({"fake/profiles/default.md": "x", "fake/profiles/warm.md": "x"})
+    return ClaudePlanner(client, MODEL, OUTPUT_ROOT, kb=kb, skills=registry, read_roots=[bounces])
+
+
+def checked_call(path: Path | str, profile: str = "default", tool: str = "fake__checked") -> Any:
+    return message(text("Check it."), tool_use(tool, {"path": str(path), "profile": profile}))
+
+
+def test_refused_step_is_retried_with_the_check_message(bounces: Path) -> None:
+    client = FakeMessagesClient(
+        checked_call(bounces / "gone.wav"), checked_call(bounces / "song.wav")
+    )
+
+    plan = checked_planner(client, bounces).plan(task(), [CheckedPathSkill()], RUN_ID)
+
+    assert [s.inputs["path"] for s in plan.steps] == [str(bounces / "song.wav")]
+    retry = client.requests[1]["messages"][0]["content"]
+    assert f"step 1 (fake.checked): {bounces / 'gone.wav'} does not exist" in retry
+
+
+def test_refused_twice_raises_with_the_skill_message(bounces: Path) -> None:
+    bad = checked_call(bounces / "song.wav", profile="cold")
+    client = FakeMessagesClient(bad, bad)
+
+    with pytest.raises(PlanningError, match="no profile 'cold'; profiles: default, warm"):
+        checked_planner(client, bounces).plan(task(), [CheckedPathSkill()], RUN_ID)
+
+
+def test_check_gets_its_own_module_settings(bounces: Path) -> None:
+    bad = checked_call(bounces / "song.wav", tool="other__checked")
+    client = FakeMessagesClient(bad, bad)
+
+    with pytest.raises(PlanningError, match="is not under /elsewhere"):
+        checked_planner(client, bounces).plan(task(), [OtherChecked()], RUN_ID)
+
+
+def test_crashing_check_is_reported_not_raised(bounces: Path) -> None:
+    bad = message(text("Go."), tool_use("fake__broken_check", {}))
+    client = FakeMessagesClient(bad, bad)
+
+    with pytest.raises(PlanningError, match="check failed: RuntimeError: check exploded"):
+        checked_planner(client, bounces).plan(task(), [BrokenCheckSkill()], RUN_ID)
+
+
+def test_refused_step_is_not_previewed(bounces: Path) -> None:
+    class Spy(CheckedPathSkill):
+        previews = 0
+
+        def preview(self, inputs: BaseModel, output_dir: Path) -> StepPreview:
+            Spy.previews += 1
+            return super().preview(inputs, output_dir)
+
+    bad = checked_call(bounces / "gone.wav")
+    with pytest.raises(PlanningError):
+        checked_planner(FakeMessagesClient(bad, bad), bounces).plan(task(), [Spy()], RUN_ID)
+    assert Spy.previews == 0
+
+
+def test_skill_without_check_plans_as_before_with_checks_wired(bounces: Path) -> None:
+    client = FakeMessagesClient(message(text("Echo."), tool_use("fake__echo", {"text": "hi"})))
+
+    plan = checked_planner(client, bounces).plan(task(), [Echo()], RUN_ID)
+
+    assert [s.skill for s in plan.steps] == ["fake.echo"]
+    assert len(client.requests) == 1
+
+
+def test_make_claude_planner_passes_skills_and_read_roots(bounces: Path) -> None:
+    registry = SkillRegistry(LoadReport(modules=()))
+    built = make_claude_planner(
+        FakeSecretStore({ANTHROPIC_API_KEY: DUMMY_KEY}),
+        MODEL,
+        OUTPUT_ROOT,
+        skills=registry,
+        read_roots=[bounces],
+    )
+    assert built.skills is registry
+    assert built.read_roots == (bounces,)
+
+
+def test_check_without_a_planner_kb_sees_no_notes(bounces: Path) -> None:
+    registry = SkillRegistry(
+        LoadReport(
+            modules=(
+                ModuleReport(
+                    "fake",
+                    "0.1.0",
+                    "enabled",
+                    (),
+                    (CheckedPathSkill(),),
+                    FakeModuleSettings(allowed=str(bounces)),
+                ),
+            )
+        )
+    )
+    bad = checked_call(bounces / "song.wav")
+    no_kb = ClaudePlanner(
+        FakeMessagesClient(bad, bad), MODEL, OUTPUT_ROOT, skills=registry, read_roots=[bounces]
+    )
+
+    with pytest.raises(PlanningError, match="no profile 'default'; profiles: none"):
+        no_kb.plan(task(), [CheckedPathSkill()], RUN_ID)
+
+
+# --- network hosts (task 044) --------------------------------------------------------------------
+
+
+def test_steps_carry_their_skills_hosts() -> None:
+    registry = SkillRegistry(
+        LoadReport(
+            modules=(
+                ModuleReport(
+                    "fake",
+                    "0.1.0",
+                    "enabled",
+                    (),
+                    (FetchSkill(), Echo()),
+                    FakeModuleSettings(),
+                    network={"fake.fetch": FETCH_HOSTS},
+                ),
+            )
+        )
+    )
+    client = FakeMessagesClient(
+        message(
+            text("Fetch, then echo."),
+            tool_use("fake__fetch", {}, 1),
+            tool_use("fake__echo", {"text": "hi"}, 2),
+        )
+    )
+    built = ClaudePlanner(client, MODEL, OUTPUT_ROOT, skills=registry)
+
+    fetch, echo = built.plan(task(), [FetchSkill(), Echo()], RUN_ID).steps
+
+    assert fetch.network == list(FETCH_HOSTS)
+    assert echo.network == []
+
+
+def test_without_a_lookup_steps_have_no_hosts() -> None:
+    client = FakeMessagesClient(message(text("Fetch."), tool_use("fake__fetch", {})))
+
+    (step,) = planner(client).plan(task(), [FetchSkill()], RUN_ID).steps
+
+    assert step.network == []

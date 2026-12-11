@@ -4,13 +4,13 @@ One request carries the task and one tool per enabled skill. The response's ``to
 blocks become steps, its text blocks the summary. With a `KnowledgeReader`, Claude may also
 call the read-only ``kb_search``/``kb_read`` tools first: they are answered at once (at most
 ``MAX_KB_CALLS`` per attempt) and the conversation continues until Claude answers.
-Each step is checked against its skill (known tool, valid inputs, a preview that works);
-risk always comes from the skill. An invalid answer gets one fresh retry with the errors
-appended, then `PlanningError`.
+Each step is checked against its skill (known tool, valid inputs, the skill's own ``check``
+if it has one, a preview that works); risk and network hosts always come from the skill.
+An invalid answer gets one fresh retry with the errors appended, then `PlanningError`.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -24,7 +24,8 @@ from anthropic.types.beta import (
 )
 from pydantic import ValidationError
 
-from claudechestra.interfaces import KnowledgeReader, Skill
+from claudechestra.checks import NO_NOTES, ReadOnlyKnowledge, StepCheckContext, run_check
+from claudechestra.interfaces import CheckContext, KnowledgeReader, Skill, SkillLookup
 from claudechestra.models import Plan, Step, Task
 from claudechestra.planner.kb_tools import KB_TOOL_NAMES, KB_TOOLS, run_kb_tool
 from claudechestra.planner.prompt import retry_message, system_prompt, user_message
@@ -101,12 +102,20 @@ class ClaudePlanner:
         max_steps: int = 10,
         *,
         kb: KnowledgeReader | None = None,
+        skills: SkillLookup | None = None,
+        read_roots: Sequence[Path] = (),
     ) -> None:
+        """``skills`` gives each skill's module settings for ``check``; without it no check runs.
+
+        ``read_roots`` are the folders a check's ``exists`` may answer for.
+        """
         self._client = client
         self._model = model
         self._output_root = output_root
         self._max_steps = max_steps
         self.kb = kb
+        self.skills = skills
+        self.read_roots = tuple(read_roots)
 
     def plan(self, task: Task, skills: Sequence[Skill], run_id: str) -> Plan:
         if not skills:
@@ -128,13 +137,30 @@ class ClaudePlanner:
                 errors = [RUNAWAY_LOOKUPS]
             else:
                 steps, summary, errors = _read_answer(
-                    response, by_tool, output_dir, self._max_steps
+                    response,
+                    by_tool,
+                    output_dir,
+                    self._max_steps,
+                    self._check_context,
+                    self._network_for,
                 )
                 if not errors:
                     summary = summary or fallback_summary(steps)
                     return Plan(steps=steps, summary=summary, run_id=run_id)
             log.info("plan for %s invalid (attempt %d): %s", task.id, attempt + 1, errors)
         raise PlanningError("invalid plan after retry: " + "; ".join(errors))
+
+    def _check_context(self, skill: Skill) -> CheckContext | None:
+        if self.skills is None:
+            return None
+        return StepCheckContext(
+            settings=self.skills.settings_for(skill.name),
+            kb=ReadOnlyKnowledge(self.kb if self.kb is not None else NO_NOTES),
+            read_roots=self.read_roots,
+        )
+
+    def _network_for(self, skill: Skill) -> list[str]:
+        return [] if self.skills is None else list(self.skills.network_for(skill.name))
 
     def _converse(self, tools: list[BetaToolParam], content: str) -> BetaMessage | None:
         """Send the request, answering KB lookups until Claude answers (``None``: it never does)."""
@@ -220,7 +246,12 @@ def fallback_summary(steps: Sequence[Step]) -> str:
 
 
 def _read_answer(
-    response: BetaMessage, by_tool: dict[str, Skill], output_dir: Path, max_steps: int
+    response: BetaMessage,
+    by_tool: dict[str, Skill],
+    output_dir: Path,
+    max_steps: int,
+    check_context: Callable[[Skill], CheckContext | None] = lambda _: None,
+    network_for: Callable[[Skill], list[str]] = lambda _: [],
 ) -> tuple[list[Step], str, list[str]]:
     """Steps, summary and validation errors (empty when the answer is a valid plan)."""
     summary = "\n\n".join(b.text.strip() for b in response.content if b.type == "text").strip()
@@ -246,6 +277,10 @@ def _read_answer(
             )
             errors.append(f"{where}: invalid inputs: {problems}")
             continue
+        ctx = check_context(skill)
+        if ctx is not None and (refusal := run_check(skill, inputs, ctx)) is not None:
+            errors.append(f"{where}: {refusal}")
+            continue
         try:
             preview = skill.preview(inputs, output_dir)
         except Exception as e:
@@ -258,13 +293,20 @@ def _read_answer(
                 outputs=preview.outputs,
                 commands=preview.commands,
                 risk=skill.risk,
+                network=network_for(skill),
             )
         )
     return steps, summary, errors
 
 
 def make_claude_planner(
-    secrets: SecretStore, model: str, output_root: Path, *, kb: KnowledgeReader | None = None
+    secrets: SecretStore,
+    model: str,
+    output_root: Path,
+    *,
+    kb: KnowledgeReader | None = None,
+    skills: SkillLookup | None = None,
+    read_roots: Sequence[Path] = (),
 ) -> ClaudePlanner:
     """The planner the daemon uses; the API key comes from the Keychain only."""
     key = secrets.get(ANTHROPIC_API_KEY)
@@ -274,4 +316,4 @@ def make_claude_planner(
             f"(service 'claudechestra', account '{ANTHROPIC_API_KEY}')"
         )
     client = AnthropicMessages(anthropic.Anthropic(api_key=key))
-    return ClaudePlanner(client, model, output_root, kb=kb)
+    return ClaudePlanner(client, model, output_root, kb=kb, skills=skills, read_roots=read_roots)

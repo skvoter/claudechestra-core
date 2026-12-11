@@ -12,8 +12,10 @@ from claudechestra.modules.loader import (
     LoadReport,
     ModuleReport,
     RawSettings,
+    UnavailableSkill,
     discover,
     load_modules,
+    status_of,
 )
 from claudechestra.modules.registry import SkillRegistry
 from tests.fake_module.settings import FakeSettings
@@ -304,3 +306,75 @@ def test_discover_returns_sorted_entry_points() -> None:
 
     assert all(ep.group == ENTRY_POINT_GROUP for ep in eps)
     assert [ep.name for ep in eps] == sorted(ep.name for ep in eps)
+
+
+# --- per-skill requirements and network (task 044) ----------------------------------------------
+
+DOWNLOAD = """
+[[skills]]
+name = "download"
+entry = "{pkg}.skills:Download"
+risk = "read"
+requires = ["yt-dlp"]
+network = ["youtube.com", "youtu.be"]
+"""
+
+
+def have_all_but_yt_dlp(tool: str) -> str | None:
+    return None if tool == "yt-dlp" else f"/usr/bin/{tool}"
+
+
+def test_missing_skill_tool_leaves_the_module_enabled(
+    tmp_path: Path, make_module: ModuleFactory
+) -> None:
+    ep = make_module("mod", system=["ffmpeg"], extra=DOWNLOAD)
+
+    report = load_modules([ep], CORE, config(tmp_path, "mod"), env={}, which=have_all_but_yt_dlp)
+
+    m = only(report)
+    assert (m.state, m.problems) == ("enabled", ())
+    assert [s.name for s in m.skills] == ["mod.echo"]
+    assert m.unavailable == (UnavailableSkill("mod.download", ("yt-dlp",)),)
+    assert m.unavailable[0].reason == "missing system tool yt-dlp"
+    assert m.network == {"mod.download": ("youtube.com", "youtu.be")}
+    registry = SkillRegistry(report)
+    assert [s.name for s in registry.enabled_skills()] == ["mod.echo"]
+
+
+def test_skill_with_its_tool_is_available_with_hosts(
+    tmp_path: Path, make_module: ModuleFactory
+) -> None:
+    report = load(tmp_path, make_module("mod", extra=DOWNLOAD))
+
+    m = only(report)
+    assert [s.name for s in m.skills] == ["mod.echo", "mod.download"]
+    assert m.unavailable == ()
+    assert SkillRegistry(report).network_for("mod.download") == ("youtube.com", "youtu.be")
+    assert SkillRegistry(report).network_for("mod.echo") == ()
+
+
+def test_missing_module_tool_still_disables(tmp_path: Path, make_module: ModuleFactory) -> None:
+    ep = make_module("mod", system=["ffmpeg"], extra=DOWNLOAD)
+
+    m = only(load_modules([ep], CORE, config(tmp_path, "mod"), env={}, which=have_none))
+
+    assert m.state == "disabled"
+    assert m.problems == ("missing system tool: ffmpeg",)
+    assert m.unavailable == (UnavailableSkill("mod.download", ("yt-dlp",)),)
+
+
+def test_several_missing_tools_in_the_reason() -> None:
+    assert UnavailableSkill("m.x", ("a", "b")).reason == "missing system tools a, b"
+
+
+def test_status_of_carries_unavailable_skills_and_hosts(
+    tmp_path: Path, make_module: ModuleFactory
+) -> None:
+    ep = make_module("mod", extra=DOWNLOAD)
+    m = only(load_modules([ep], CORE, config(tmp_path, "mod"), env={}, which=have_all_but_yt_dlp))
+
+    status = status_of(m)
+
+    assert status.unavailable == {"mod.download": "missing system tool yt-dlp"}
+    assert status.network == {"mod.download": ["youtube.com", "youtu.be"]}
+    assert (status.id, status.state, status.problems) == ("mod", "enabled", [])

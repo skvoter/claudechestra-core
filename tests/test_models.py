@@ -222,3 +222,10 @@ def test_daemon_status_rejects_unknown_fields() -> None:
 
 def test_task_held_kind_value() -> None:
     assert EventKind("task_held") is EventKind.TASK_HELD
+
+
+def test_step_network_defaults_to_empty_for_old_plans() -> None:
+    step = Step.model_validate(
+        {"skill": "a.b", "inputs": {}, "outputs": [], "commands": [], "risk": "read"}
+    )
+    assert step.network == []

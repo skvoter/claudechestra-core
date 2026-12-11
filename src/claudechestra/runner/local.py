@@ -1,10 +1,12 @@
 """Local runner: executes an approved plan under the core safety limits (specs/safety.md).
 
 Before anything runs, every step is checked: the skill exists in an enabled module, the
-step's risk matches the skill's, nothing is ``destructive``, and the inputs match the skill's
-schema. Then the steps run in order in a spawned child process at lower priority (``nice``),
-inside one path jail. The parent writes the run log from the child's messages and kills the
-child on timeout. One run at a time. Not replaceable by modules.
+step's risk and network hosts match the skill's, nothing is ``destructive``, the inputs
+match the skill's schema, and the skill's own ``check`` (if it has one) accepts them;
+``check`` runs here, in the parent, like the other checks. Then the steps run in order in a
+spawned child process at lower priority (``nice``), inside one path jail. The parent writes
+the run log from the child's messages and kills the child on timeout. One run at a time.
+Not replaceable by modules.
 """
 
 import logging
@@ -21,6 +23,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ValidationError
 
+from claudechestra.checks import ReadOnlyKnowledge, StepCheckContext, run_check
 from claudechestra.interfaces import (
     KnowledgeBase,
     RunContext,
@@ -193,8 +196,9 @@ class LocalRunner:
             try:
                 skill = self._skills.get(step.skill)
                 settings = self._skills.settings_for(step.skill)
+                network = list(self._skills.network_for(step.skill))
             except KeyError:
-                errors.append(f"{label}: unknown or disabled skill")
+                errors.append(f"{label}: unknown, disabled or unavailable skill")
                 continue
             if "destructive" in (step.risk, skill.risk):
                 errors.append(f"{label}: destructive steps are refused")
@@ -205,10 +209,19 @@ class LocalRunner:
                     f"skill declares {skill.risk!r}"
                 )
                 continue
+            if step.network != network:
+                errors.append(
+                    f"{label}: network mismatch: step says {step.network}, skill declares {network}"
+                )
+                continue
             try:
                 inputs = skill.inputs.model_validate(step.inputs)
             except ValidationError as e:
                 errors.append(f"{label}: invalid inputs: {_summarise(e)}")
+                continue
+            check_ctx = StepCheckContext(settings, ReadOnlyKnowledge(self._kb), self._read_roots)
+            if (refusal := run_check(skill, inputs, check_ctx)) is not None:
+                errors.append(f"{label}: {refusal}")
                 continue
             module_id = skill.name.split(".", 1)[0]
             steps.append(_ChildStep(index, skill, settings, inputs, module_id))

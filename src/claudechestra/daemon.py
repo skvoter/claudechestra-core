@@ -32,8 +32,8 @@ from claudechestra.config import CoreConfig, default_config_path
 from claudechestra.events import EVENTS_DIR, JsonlEventLog, RecordingNotifier
 from claudechestra.ids import new_run_id, random_suffix
 from claudechestra.interfaces import Notifier, Planner, RunContext, RunLog, TaskNamer
-from claudechestra.models import STATUS_FILE, Event, EventKind, ModuleStatus
-from claudechestra.modules.loader import LoadReport, Which, discover, load_modules
+from claudechestra.models import STATUS_FILE, Event, EventKind
+from claudechestra.modules.loader import LoadReport, Which, discover, load_modules, status_of
 from claudechestra.modules.registry import SkillRegistry
 from claudechestra.modules.seed import LEDGER_FILE, KbSeeder, SeedLedger
 from claudechestra.naming import make_claude_namer
@@ -182,10 +182,7 @@ def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
         clock,
         core_version=__version__,
         pid=os.getpid(),
-        modules=[
-            ModuleStatus(id=m.id, version=m.version, state=m.state, problems=list(m.problems))
-            for m in report.modules
-        ],
+        modules=[status_of(m) for m in report.modules],
     )
     # The planner reads notes through its own KB instance, so its lookups never mix with
     # the runner's recorded writes; it gets only the read-only view.
@@ -194,6 +191,8 @@ def build_daemon(config: CoreConfig, deps: RunDeps) -> Daemon:
         config.planner_model,
         config.output_root,
         kb=MarkdownKnowledgeBase(config.vault),
+        skills=registry,
+        read_roots=config.allowed_inputs,
     )
 
     vault = config.vault

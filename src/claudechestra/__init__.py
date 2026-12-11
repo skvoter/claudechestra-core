@@ -2,8 +2,8 @@
 
 import importlib.metadata
 
-from claudechestra.interfaces import ModuleRef
+from claudechestra.interfaces import CheckContext, CheckedSkill, ModuleRef
 
 __version__ = importlib.metadata.version("claudechestra-core")
 
-__all__ = ["ModuleRef", "__version__"]
+__all__ = ["CheckContext", "CheckedSkill", "ModuleRef", "__version__"]

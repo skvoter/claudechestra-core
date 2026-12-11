@@ -174,3 +174,49 @@ def test_all_errors_reported_together() -> None:
 
 def test_manifest_error_is_value_error() -> None:
     assert issubclass(ManifestError, ValueError)
+
+
+# --- per-skill requires and network (task 044) --------------------------------------------------
+
+
+def skill_with(extra: str) -> str:
+    return MODULE + SKILL + extra
+
+
+def test_requires_and_network_parse() -> None:
+    m = parse_manifest(
+        skill_with('requires = ["yt-dlp"]\nnetwork = ["youtube.com", "youtu.be", "sndcdn.com"]\n')
+    )
+
+    assert m.skills[0].requires == ["yt-dlp"]
+    assert m.skills[0].network == ["youtube.com", "youtu.be", "sndcdn.com"]
+
+
+def test_requires_and_network_default_empty() -> None:
+    entry = parse_manifest(skill_with("")).skills[0]
+    assert (entry.requires, entry.network) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["*.x.com", "1.2.3.4", "x.com:443", "YouTube.com", "localhost", "https://x.com", "x..com", ""],
+)
+def test_bad_hosts_are_refused_naming_the_field(host: str) -> None:
+    with pytest.raises(ManifestError, match=r"skills\.0\.network"):
+        parse_manifest(skill_with(f'network = ["{host}"]\n'))
+
+
+def test_duplicate_hosts_are_refused() -> None:
+    with pytest.raises(ManifestError, match=r"skills\.0.*duplicate.*youtube\.com"):
+        parse_manifest(skill_with('network = ["youtube.com", "youtube.com"]\n'))
+
+
+@pytest.mark.parametrize("tool", ["", "yt dlp", "bin/yt-dlp"])
+def test_bad_tool_names_are_refused(tool: str) -> None:
+    with pytest.raises(ManifestError, match=r"skills\.0\.requires"):
+        parse_manifest(skill_with(f'requires = ["{tool}"]\n'))
+
+
+def test_duplicate_tools_are_refused() -> None:
+    with pytest.raises(ManifestError, match=r"skills\.0.*duplicate.*yt-dlp"):
+        parse_manifest(skill_with('requires = ["yt-dlp", "yt-dlp"]\n'))

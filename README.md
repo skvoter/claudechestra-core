@@ -7,11 +7,11 @@ with safety limits it enforces itself. The CLI has `claudechestra run` (the daem
 `claudechestra doctor`, `claudechestra module add`/`list`, `claudechestra service install`/`uninstall`
 and `claudechestra --version`.
 
-**Status: 0.1.3** (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
+**Status: 0.1.4** (see [CHANGELOG.md](CHANGELOG.md)). Not on PyPI; install
 from a git tag:
 
 ```sh
-uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.3"
+uv add "claudechestra-core @ git+https://github.com/skvoter/claudechestra-core@v0.1.4"
 ```
 
 The design specs are not in this repository; for now they live in the owner's workspace.
@@ -63,11 +63,25 @@ It checks:
 - the output root and `allowed_inputs` folders exist (warning if not);
 - installed modules: enabled, not enabled, disabled by a missing system tool (e.g.
   `ffmpeg`), or invalid; and modules listed in `enabled_modules` that are not installed.
+- skills: a warning for a skill that is *unavailable* because a tool only it needs is
+  missing (`skill audio_mastering.download_track unavailable: missing system tool yt-dlp`;
+  the rest of the module still works), and, for enabled modules, each skill that reaches
+  the network with its hosts. `claudechestra module list` shows the same.
 
 Each check prints one line, `✓` ok, `!` warning or `✗` failure, with a hint below
 anything that is not ok. The exit code is 1 if any check failed, 0 otherwise.
 `claudechestra doctor --json` prints the same results as a JSON list of
 `{name, status, detail, hint}` objects, with `status` one of `ok`, `warn`, `fail`.
+
+## Network in a plan
+
+A plan step whose skill reaches the network shows a line like
+`- **Network:** youtube.com, youtu.be`: the hosts its module declares (each also covers its
+subdomains). They are part of what you approve: editing them changes the plan's hash, so the
+plan won't run, and the runner refuses a step whose hosts differ from what the skill
+declares. Steps without that line declare no network. The hosts are declared and approved,
+not enforced: core can't block a tool's connections yet, and it still refuses `curl`, `wget`,
+`ssh`, `scp` and remote `rsync` by name. Enabling a module is what allows its network skills.
 
 ## Running: `claudechestra run`
 

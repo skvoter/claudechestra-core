@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import BinaryIO, Protocol
+from typing import BinaryIO, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict
 
@@ -198,6 +198,41 @@ class Skill(Protocol):
         ...
 
 
+class CheckContext(Protocol):
+    """What a skill's ``check`` may use: settings, a read-only KB and a jailed ``exists``.
+
+    No file contents, no commands, no writes.
+    """
+
+    @property
+    def settings(self) -> BaseModel:
+        """The module's validated settings."""
+        ...
+
+    @property
+    def kb(self) -> KnowledgeReader:
+        """The knowledge base, read-only."""
+        ...
+
+    def exists(self, path: str | Path) -> bool:
+        """True only for an existing file or folder inside the read roots; never raises."""
+        ...
+
+
+@runtime_checkable
+class CheckedSkill(Skill, Protocol):
+    """A skill that can refuse a step before it runs (optional; task 043).
+
+    ``check`` is called by the planner after the inputs validate and before ``preview``, and
+    again by the runner before anything runs. It raises ``ValueError`` with a message written
+    for the planner and the owner; returning means the step may run.
+    """
+
+    def check(self, inputs: BaseModel, ctx: CheckContext) -> None:
+        """Raise ``ValueError`` if a step with these inputs is sure to fail."""
+        ...
+
+
 class TaskNamer(Protocol):
     """Suggests a short slug for a new task note's file name.
 
@@ -235,6 +270,10 @@ class SkillLookup(Protocol):
 
     def settings_for(self, skill_name: str) -> BaseModel:
         """The settings of the module providing the skill; raises ``KeyError`` like ``get``."""
+        ...
+
+    def network_for(self, skill_name: str) -> tuple[str, ...]:
+        """The hosts the skill declares in its manifest; raises ``KeyError`` like ``get``."""
         ...
 
 
