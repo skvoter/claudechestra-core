@@ -1,0 +1,19 @@
+[module]
+id = "net"
+name = "claudechestra-net"
+version = "0.2.0"
+core = ">=0.1,<0.3"
+description = "Fake module with network skills"
+
+[[skills]]
+name = "peek"
+entry = "tests.fake_module_net.skills:Peek"
+risk = "read"
+network = ["example.com"]
+
+[[skills]]
+name = "fetch"
+entry = "tests.fake_module_net.skills:Fetch"
+risk = "read"
+requires = ["net-tool"]
+network = ["youtube.com", "googlevideo.com"]

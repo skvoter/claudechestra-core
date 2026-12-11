@@ -5,8 +5,8 @@ blocks become steps, its text blocks the summary. With a `KnowledgeReader`, Clau
 call the read-only ``kb_search``/``kb_read`` tools first: they are answered at once (at most
 ``MAX_KB_CALLS`` per attempt) and the conversation continues until Claude answers.
 Each step is checked against its skill (known tool, valid inputs, the skill's own ``check``
-if it has one, a preview that works); risk always comes from the skill. An invalid answer
-gets one fresh retry with the errors appended, then `PlanningError`.
+if it has one, a preview that works); risk and network hosts always come from the skill.
+An invalid answer gets one fresh retry with the errors appended, then `PlanningError`.
 """
 
 import logging
@@ -137,7 +137,12 @@ class ClaudePlanner:
                 errors = [RUNAWAY_LOOKUPS]
             else:
                 steps, summary, errors = _read_answer(
-                    response, by_tool, output_dir, self._max_steps, self._check_context
+                    response,
+                    by_tool,
+                    output_dir,
+                    self._max_steps,
+                    self._check_context,
+                    self._network_for,
                 )
                 if not errors:
                     summary = summary or fallback_summary(steps)
@@ -153,6 +158,9 @@ class ClaudePlanner:
             kb=ReadOnlyKnowledge(self.kb if self.kb is not None else NO_NOTES),
             read_roots=self.read_roots,
         )
+
+    def _network_for(self, skill: Skill) -> list[str]:
+        return [] if self.skills is None else list(self.skills.network_for(skill.name))
 
     def _converse(self, tools: list[BetaToolParam], content: str) -> BetaMessage | None:
         """Send the request, answering KB lookups until Claude answers (``None``: it never does)."""
@@ -243,6 +251,7 @@ def _read_answer(
     output_dir: Path,
     max_steps: int,
     check_context: Callable[[Skill], CheckContext | None] = lambda _: None,
+    network_for: Callable[[Skill], list[str]] = lambda _: [],
 ) -> tuple[list[Step], str, list[str]]:
     """Steps, summary and validation errors (empty when the answer is a valid plan)."""
     summary = "\n\n".join(b.text.strip() for b in response.content if b.type == "text").strip()
@@ -284,6 +293,7 @@ def _read_answer(
                 outputs=preview.outputs,
                 commands=preview.commands,
                 risk=skill.risk,
+                network=network_for(skill),
             )
         )
     return steps, summary, errors

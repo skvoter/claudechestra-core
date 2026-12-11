@@ -22,7 +22,7 @@ from claudechestra.doctor import (
     render_text,
     run_checks,
 )
-from claudechestra.modules.loader import LoadReport, ModuleReport
+from claudechestra.modules.loader import LoadReport, ModuleReport, UnavailableSkill
 from claudechestra.secrets import ANTHROPIC_API_KEY
 from tests.fakes import FakeSecretStore
 from tests.gitrepo import GIT, Vaults, git, needs_git, owner_commit
@@ -406,6 +406,58 @@ def test_enabled_module_not_installed_fails() -> None:
     assert "audio" in result.detail
     assert result.hint is not None
     assert "module add" in result.hint
+
+
+def audio_with_download(state: str) -> ModuleReport:
+    problems = () if state == "enabled" else ("not listed in enabled_modules",)
+    return ModuleReport(
+        "audio_mastering",
+        "0.2.0",
+        state,  # type: ignore[arg-type]
+        problems,
+        unavailable=(UnavailableSkill("audio_mastering.download_track", ("yt-dlp",)),),
+        network={"audio_mastering.download_track": ("youtube.com", "youtu.be")},
+    )
+
+
+def test_unavailable_skill_warns_with_the_tool() -> None:
+    module, skill = check_modules(report_of(audio_with_download("enabled")))
+
+    assert module.status == "ok"
+    assert (skill.status, skill.hint) == ("warn", "brew install yt-dlp")
+    assert render_text([skill]).splitlines()[0] == (
+        "! skill audio_mastering.download_track unavailable: missing system tool yt-dlp"
+    )
+
+
+def test_network_skills_of_enabled_modules_are_listed_with_hosts() -> None:
+    report = report_of(
+        ModuleReport(
+            "audio_mastering",
+            "0.2.0",
+            "enabled",
+            network={"audio_mastering.download_track": ("youtube.com", "youtu.be")},
+        )
+    )
+
+    _, hosts = check_modules(report)
+
+    assert (hosts.name, hosts.status) == ("skill audio_mastering.download_track network", "ok")
+    assert hosts.detail == "youtube.com, youtu.be"
+    assert json.loads(render_json([hosts]))[0]["detail"] == "youtube.com, youtu.be"
+
+
+def test_unavailable_skill_is_not_listed_as_reaching_the_network() -> None:
+    names = [r.name for r in check_modules(report_of(audio_with_download("enabled")))]
+    assert not any(n.endswith(" network") for n in names)
+
+
+def test_disabled_module_lists_no_network_skills() -> None:
+    results = check_modules(report_of(audio_with_download("disabled")))
+    assert [r.name for r in results] == [
+        "module audio_mastering",
+        "skill audio_mastering.download_track unavailable",
+    ]
 
 
 def test_no_modules_warns() -> None:

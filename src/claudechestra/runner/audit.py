@@ -63,7 +63,8 @@ class MarkdownRunLog:
 
     def step(self, index: int, step: Step) -> None:
         inputs = json.dumps(step.inputs, ensure_ascii=False, sort_keys=True, default=str)
-        self._append(f"## Step {index + 1}: {step.skill}\n\n{_fenced('json', inputs)}")
+        hosts = f"Network: {', '.join(step.network)}\n\n" if step.network else ""
+        self._append(f"## Step {index + 1}: {step.skill}\n\n{hosts}{_fenced('json', inputs)}")
 
     def line(self, text: str) -> None:
         bullet = "- " + "\n  ".join(text.splitlines() or [""]) + "\n"

@@ -3,14 +3,16 @@
 ``discover`` is the only part that looks at the installed environment; ``load_modules``
 works on any list of entry points, so tests can point it at packages on ``sys.path``.
 A module that fails validation is reported ``invalid`` and skipped; one whose system
-requirements are missing, or that is not enabled in the config, is ``disabled``.
+requirements are missing, or that is not enabled in the config, is ``disabled``. A skill whose
+own ``requires`` are missing is *unavailable*: left out of the module's skills, the module
+itself unaffected.
 Nothing a module does at load time raises out of ``load_modules``.
 """
 
 import importlib
 import shutil
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import resources
 from importlib.metadata import EntryPoint, entry_points
 from typing import Literal, cast
@@ -21,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from claudechestra.config import CoreConfig, merge_module_settings
 from claudechestra.interfaces import ModuleRef, Skill
+from claudechestra.models import ModuleStatus
 from claudechestra.modules.manifest import Manifest, SkillEntry, parse_manifest
 
 ENTRY_POINT_GROUP = "claudechestra.modules"
@@ -37,6 +40,19 @@ class RawSettings(BaseModel):
 
 
 @dataclass(frozen=True)
+class UnavailableSkill:
+    """A skill left out because system tools it alone requires are missing."""
+
+    name: str
+    missing: tuple[str, ...]
+
+    @property
+    def reason(self) -> str:
+        plural = "s" if len(self.missing) > 1 else ""
+        return f"missing system tool{plural} {', '.join(self.missing)}"
+
+
+@dataclass(frozen=True)
 class ModuleReport:
     """One module's load outcome; feeds ``doctor``, ``module list`` and ``status.json``."""
 
@@ -50,6 +66,22 @@ class ModuleReport:
     """Validated settings; ``None`` when ``invalid``."""
     package: str | None = None
     """The module's package (``ModuleRef.package``, holds ``kb_seed/``); ``None`` if invalid."""
+    unavailable: tuple[UnavailableSkill, ...] = ()
+    """Valid skills left out of ``skills`` for a missing tool of their own."""
+    network: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    """Full skill name -> declared hosts, for every skill that declares any."""
+
+
+def status_of(report: ModuleReport) -> ModuleStatus:
+    """A module's load outcome as ``status.json`` and ``module list --json`` show it."""
+    return ModuleStatus(
+        id=report.id,
+        version=report.version,
+        state=report.state,
+        problems=list(report.problems),
+        unavailable={u.name: u.reason for u in report.unavailable},
+        network={name: list(hosts) for name, hosts in report.network.items()},
+    )
 
 
 @dataclass(frozen=True)
@@ -118,11 +150,20 @@ def _load_one(
         return _invalid(info.id, info.version, *problems)
 
     skills: list[Skill] = []
+    unavailable: list[UnavailableSkill] = []
+    network: dict[str, tuple[str, ...]] = {}
     for entry in manifest.skills:
         skill = _import_skill(entry.entry)
         skill_problems = _skill_problems(skill, info.id, entry)
         problems.extend(skill_problems)
-        if not skill_problems:
+        if skill_problems:
+            continue
+        name = f"{info.id}.{entry.name}"
+        if entry.network:
+            network[name] = tuple(entry.network)
+        if missing := tuple(t for t in entry.requires if which(t) is None):
+            unavailable.append(UnavailableSkill(name, missing))
+        else:
             skills.append(cast(Skill, skill))
 
     merged = merge_module_settings(manifest.settings, config.modules.get(info.id, {}), env, info.id)
@@ -142,7 +183,15 @@ def _load_one(
         reasons.append("not listed in enabled_modules")
     state: ModuleState = "disabled" if reasons else "enabled"
     return ModuleReport(
-        info.id, info.version, state, tuple(reasons), tuple(skills), settings, ref.package
+        info.id,
+        info.version,
+        state,
+        tuple(reasons),
+        tuple(skills),
+        settings,
+        ref.package,
+        tuple(unavailable),
+        network,
     )
 
 

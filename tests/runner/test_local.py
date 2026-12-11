@@ -43,6 +43,7 @@ from claudechestra.runner.local import (
 )
 from claudechestra.vault.kb import MarkdownKnowledgeBase
 from tests.fakes import (
+    FETCH_HOSTS,
     BrokenCheckSkill,
     CheckedPathSkill,
     CommandInputs,
@@ -54,6 +55,7 @@ from tests.fakes import (
     FakeModuleSettings,
     FakeRunLog,
     FakeRunLogs,
+    FetchSkill,
     KBWriteSkill,
     LogSkill,
     NameTextInputs,
@@ -167,8 +169,8 @@ def test_safety_allowlist_unknown_or_disabled_skill_refused(env: Env) -> None:
     result = env.runner.run(plan(unknown, disabled), ctx)
     assert result.status == "failed"
     assert result.errors == [
-        "step 1 (fake.nope): unknown or disabled skill",
-        "step 2 (off.write): unknown or disabled skill",
+        "step 1 (fake.nope): unknown, disabled or unavailable skill",
+        "step 2 (off.write): unknown, disabled or unavailable skill",
     ]
     assert not ctx.output_dir.exists()
     assert env.log.entries[0] == "begin run-1"
@@ -401,6 +403,9 @@ class _OneSkill:
     def settings_for(self, skill_name: str) -> FakeModuleSettings:
         return FakeModuleSettings()
 
+    def network_for(self, skill_name: str) -> tuple[str, ...]:
+        return ()
+
 
 # --- the run process's step loop, in-process -------------------------------------------------
 
@@ -579,3 +584,35 @@ def test_passing_check_sees_read_roots_and_kb_then_runs(env: Env) -> None:
 
     assert result.status == "done", result.errors
     assert f"step 1 done: checked {song}" in env.log.entries
+
+
+# --- network hosts (task 044) ---------------------------------------------------------------------
+
+
+def test_safety_step_hosts_must_match_the_skill(env: Env) -> None:
+    ctx = env.ctx()
+    edited = fake_step(FetchSkill(), network=["example.com", "evil.example.org"])
+    missing = fake_step(FetchSkill())
+    result = env.runner.run(plan(edited, missing), ctx)
+    declared = list(FETCH_HOSTS)
+    assert result.errors == [
+        f"step 1 (fake.fetch): network mismatch: step says "
+        f"{['example.com', 'evil.example.org']}, skill declares {declared}",
+        f"step 2 (fake.fetch): network mismatch: step says [], skill declares {declared}",
+    ]
+    assert not ctx.output_dir.exists()
+
+
+def test_hosts_on_a_skill_without_network_are_refused(env: Env) -> None:
+    result = env.runner.run(
+        plan(fake_step(WriteFileSkill(), network=["example.com"], name="a", text="")), env.ctx()
+    )
+    assert result.errors == [
+        "step 1 (fake.write): network mismatch: step says ['example.com'], skill declares []"
+    ]
+
+
+def test_matching_hosts_run_and_reach_the_run_log(env: Env) -> None:
+    result = env.runner.run(plan(fake_step(FetchSkill(), network=FETCH_HOSTS)), env.ctx())
+    assert result.status == "done", result.errors
+    assert env.log.steps[0].network == list(FETCH_HOSTS)

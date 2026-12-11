@@ -30,7 +30,7 @@ from claudechestra.doctor import (
 )
 from claudechestra.models import ModuleStatus
 from claudechestra.modules.install import InstallSource, install_argv, parse_source
-from claudechestra.modules.loader import load_modules
+from claudechestra.modules.loader import load_modules, status_of
 from claudechestra.process import CommandRunner, SubprocessRunner
 from claudechestra.service import (
     CORE_LABEL,
@@ -191,10 +191,7 @@ def _listing(deps: ModuleDeps) -> Listing:
     report = load_modules(
         run_deps.entry_points, __version__, core_config, env=run_deps.env, which=run_deps.which
     )
-    modules = [
-        ModuleStatus(id=m.id, version=m.version, state=m.state, problems=list(m.problems))
-        for m in report.modules
-    ]
+    modules = [status_of(m) for m in report.modules]
     return Listing(modules=modules, problems=list(report.problems))
 
 
@@ -203,9 +200,17 @@ def _line(m: ModuleStatus) -> str:
     return f"{m.id} {m.version or '?'} {m.state}{problems}"
 
 
+def _skill_lines(m: ModuleStatus) -> list[str]:
+    lines = [f"  skill {name} unavailable: {reason}" for name, reason in m.unavailable.items()]
+    lines += [f"  skill {name} network: {', '.join(hosts)}" for name, hosts in m.network.items()]
+    return lines
+
+
 def _echo_listing(listing: Listing) -> None:
     for m in listing["modules"]:
         typer.echo(_line(m))
+        for line in _skill_lines(m):
+            typer.echo(line)
     for problem in listing["problems"]:
         typer.echo(f"! {problem}")
 

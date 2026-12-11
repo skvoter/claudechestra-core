@@ -23,6 +23,7 @@ from claudechestra.planner.claude import LOOKUP_GRACE, MAX_KB_CALLS, AnthropicMe
 from claudechestra.secrets import ANTHROPIC_API_KEY
 from tests.fake_module.skills import Echo
 from tests.fakes import (
+    FETCH_HOSTS,
     BrokenCheckSkill,
     CheckedPathSkill,
     FakeKnowledgeReader,
@@ -32,6 +33,7 @@ from tests.fakes import (
     FakeRunner,
     FakeSecretStore,
     FakeTaskStore,
+    FetchSkill,
 )
 from tests.planner.skills import BrokenPreview, Named, Wipe
 
@@ -669,3 +671,45 @@ def test_check_without_a_planner_kb_sees_no_notes(bounces: Path) -> None:
 
     with pytest.raises(PlanningError, match="no profile 'default'; profiles: none"):
         no_kb.plan(task(), [CheckedPathSkill()], RUN_ID)
+
+
+# --- network hosts (task 044) --------------------------------------------------------------------
+
+
+def test_steps_carry_their_skills_hosts() -> None:
+    registry = SkillRegistry(
+        LoadReport(
+            modules=(
+                ModuleReport(
+                    "fake",
+                    "0.1.0",
+                    "enabled",
+                    (),
+                    (FetchSkill(), Echo()),
+                    FakeModuleSettings(),
+                    network={"fake.fetch": FETCH_HOSTS},
+                ),
+            )
+        )
+    )
+    client = FakeMessagesClient(
+        message(
+            text("Fetch, then echo."),
+            tool_use("fake__fetch", {}, 1),
+            tool_use("fake__echo", {"text": "hi"}, 2),
+        )
+    )
+    built = ClaudePlanner(client, MODEL, OUTPUT_ROOT, skills=registry)
+
+    fetch, echo = built.plan(task(), [FetchSkill(), Echo()], RUN_ID).steps
+
+    assert fetch.network == list(FETCH_HOSTS)
+    assert echo.network == []
+
+
+def test_without_a_lookup_steps_have_no_hosts() -> None:
+    client = FakeMessagesClient(message(text("Fetch."), tool_use("fake__fetch", {})))
+
+    (step,) = planner(client).plan(task(), [FetchSkill()], RUN_ID).steps
+
+    assert step.network == []
